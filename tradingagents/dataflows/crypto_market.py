@@ -213,6 +213,27 @@ def crypto_verified_snapshot(
         f"- {field}: {price_text(latest[field])}"
         for field in ("Open", "High", "Low", "Close", "Volume")
     )
+    candle = next(
+        candle
+        for candle in reversed(context.daily_candles)
+        if candle.open_time.date() <= date.fromisoformat(as_of_date)
+    )
+    daily_range = candle.high - candle.low
+    location = (
+        f"{(candle.close - candle.low) / daily_range * 100:.2f}%"
+        if daily_range
+        else "undefined (flat range)"
+    )
+    lines.extend(
+        (
+            f"- Close basis: finalized UTC daily candle {candle.open_time:%Y-%m-%d}",
+            f"- Close location from low: {location}",
+            "- Close location formula: (Close - Low) / (High - Low) * 100; "
+            "0% = low, 100% = high; undefined when High = Low.",
+            "- Intraday prices are provisional, not finalized daily closes; "
+            "excluded from this snapshot and close location.",
+        )
+    )
     lines.extend(("", "### Verified technical indicators (latest row)", ""))
     for indicator in selected:
         try:
