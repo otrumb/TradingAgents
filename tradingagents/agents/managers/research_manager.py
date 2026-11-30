@@ -9,6 +9,7 @@ from tradingagents.agents.structured import (
     bind_structured,
     invoke_structured_or_freetext,
 )
+from tradingagents.spot_plan import benchmark_context, render_spot_plan
 
 
 def create_research_manager(llm):
@@ -23,6 +24,8 @@ def create_research_manager(llm):
         prompt = f"""As the Research Manager and debate facilitator, your role is to critically evaluate this round of debate and deliver a clear, actionable investment plan for the trader.
 
 {instrument_context}
+
+{benchmark_context(state["company_of_interest"])}
 
 ---
 
@@ -46,7 +49,8 @@ Write these sections, in this order, starting with the recommendation on its own
 
 - **Recommendation**: exactly one of Buy / Overweight / Hold / Underweight / Sell
 - **Rationale**: which arguments decided it
-- **Strategic Actions**: concrete steps for the trader, sized against a standard allocation
+- **Strategic Actions**: directional conditions only; allocation policy and sizing are unknown
+  to research, including future scenarios. Do not invent a standard allocation or amounts.
 
 {NO_EXTERNAL_TOOLS}""" + get_language_instruction()
 
@@ -57,6 +61,7 @@ Write these sections, in this order, starting with the recommendation on its own
             render_research_plan,
             "Research Manager",
         )
+        investment_plan = render_spot_plan(state, investment_plan, "Research Manager")
 
         new_investment_debate_state = {
             "history": investment_debate_state.get("history", ""),

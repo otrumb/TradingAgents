@@ -4,6 +4,7 @@ from tradingagents.agents.context import (
     opponent_argument_or_opening,
     report_or_absent,
 )
+from tradingagents.spot_plan import benchmark_context
 
 
 def create_bull_researcher(llm):
@@ -39,6 +40,7 @@ Key points to focus on:
 
 Resources available:
 {instrument_context}
+{benchmark_context(state["company_of_interest"])}
 Market research report: {market_research_report}
 Social media sentiment report: {sentiment_report}
 Latest world affairs news: {news_report}

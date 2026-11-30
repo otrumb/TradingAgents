@@ -19,6 +19,7 @@ from tradingagents.agents.rating import parse_rating
 from tradingagents.agents.schemas import PortfolioDecision, PortfolioRating, render_pm_decision
 from tradingagents.agents.structured import NO_EXTERNAL_TOOLS, bind_structured, invoke_structured
 from tradingagents.spot_decision import SpotAllocation, derive_spot_action
+from tradingagents.spot_plan import benchmark_context, render_spot_plan
 
 
 def create_portfolio_manager(llm):
@@ -35,9 +36,13 @@ def create_portfolio_manager(llm):
 
         past_context = state.get("past_context", "")
         lessons_line = (
-            f"- Lessons from prior decisions and outcomes:\n{past_context}\n"
-            if past_context
-            else ""
+            benchmark_context(state["company_of_interest"])
+            if state.get("asset_type") == "crypto"
+            else (
+                f"- Lessons from prior decisions and outcomes:\n{past_context}\n"
+                if past_context
+                else ""
+            )
         )
 
         prompt = f"""As the Portfolio Manager, synthesize the risk analysts' debate and deliver the final trading decision.
@@ -65,6 +70,9 @@ def create_portfolio_manager(llm):
 ---
 
 Ground every conclusion in specific evidence from the analysts. The risk debate always contains conflicting stances; deciding which is stronger is the job, so conflict alone is not a reason to Hold. Commit to the stronger case, sized by how decisively it wins. Choose Hold only when the evidence is still balanced after that weighing, or too thin to support a call; do not force a direction to appear decisive. Weigh the analysts on their merits, independent of speaking order.
+Market bias is independent of holdings: a flat BTC book may still be Sell or Underweight.
+Only deterministic allocation policy authorizes quantities. Unknown policy means unknown
+sizing, including future scenarios. A spot reduction has no new entry stop-loss.
 
 ## Output
 
@@ -85,6 +93,8 @@ Write these sections, in this order, starting with the rating on its own line:
         else:
             final_trade_decision = llm.invoke(prompt).content
             final_rating = parse_rating(final_trade_decision)
+
+        final_trade_decision = render_spot_plan(state, final_trade_decision, "Portfolio Manager")
 
         new_risk_debate_state = {
             "history": risk_debate_state["history"],

@@ -15,6 +15,7 @@ from tradingagents.agents.structured import (
     bind_structured,
     invoke_structured_or_freetext,
 )
+from tradingagents.spot_plan import benchmark_context, render_spot_plan
 
 
 def create_trader(llm):
@@ -34,7 +35,7 @@ def create_trader(llm):
 
         if market_report:
             grounding = (
-                "Ground concrete price levels (entry, stop-loss, position sizing) in the technical "
+                "Ground concrete price levels (entry/invalidation) in the technical "
                 "market report's price structure -- current price, support/resistance, ATR, and "
                 "volatility -- and use the research plan for direction and strategy. "
             )
@@ -57,6 +58,10 @@ def create_trader(llm):
                     "instrument's quote currency (for example 189.5), never a percentage "
                     "or a range; convert a percentage distance to the price level it "
                     "implies, or omit the field if you cannot state a number. "
+                    "For spot reductions, entry and stop-loss are not applicable; describe "
+                    "invalidation separately. Unknown allocation policy means unknown sizing, "
+                    "including future scenarios; never invent percentages or quantities. "
+                    + benchmark_context(company_name)
                     + NO_EXTERNAL_TOOLS
                     + get_language_instruction()
                 ),
@@ -89,6 +94,7 @@ def create_trader(llm):
             render_trader_proposal,
             "Trader",
         )
+        trader_plan = render_spot_plan(state, trader_plan, "Trader")
 
         return {
             "messages": [AIMessage(content=trader_plan)],
