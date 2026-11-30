@@ -18,10 +18,12 @@ reads the same across providers.
 """
 
 from datetime import datetime, timedelta
+from http.client import HTTPException
 
 from langchain_core.messages import AIMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
+from tradingagents.agents.analysts.sentiment_coverage import SentimentSources
 from tradingagents.agents.context import get_instrument_context_from_state, get_language_instruction
 from tradingagents.agents.post_screen import jev_screen
 from tradingagents.agents.schemas import SentimentReport, render_sentiment_report
@@ -31,6 +33,7 @@ from tradingagents.agents.structured import (
     invoke_structured_or_freetext,
 )
 from tradingagents.agents.tools import get_news
+from tradingagents.dataflows.errors import VendorError
 from tradingagents.dataflows.vendors.reddit import (
     CRYPTO_SUBREDDITS,
     DEFAULT_SUBREDDITS,
@@ -60,10 +63,10 @@ def create_sentiment_analyst(llm):
         start_date = _seven_days_back(end_date)
         instrument_context = get_instrument_context_from_state(state)
 
-        # Pre-fetch all three sources. Each fetcher degrades gracefully and
-        # returns a string (no exceptions surface from here), so the LLM
-        # always sees something — either real data or a clear placeholder.
-        news_block = get_news.func(ticker, start_date, end_date)
+        try:
+            news_block = get_news.func(ticker, start_date, end_date)
+        except (VendorError, OSError, HTTPException) as exc:
+            news_block = f"DATA_UNAVAILABLE: get_news failed ({type(exc).__name__}: {exc})"
         # Pass the analysis window so a historical run trims social posts to it
         # instead of leaking today's chatter into a backtest (#1220).
         screen = jev_screen(ticker)
@@ -74,6 +77,13 @@ def create_sentiment_analyst(llm):
         reddit_block = fetch_reddit_posts(
             ticker, subreddits, start_date=start_date, end_date=end_date, screen=screen
         )
+        sources = SentimentSources(news_block, stocktwits_block, reddit_block)
+        if not sources.available:
+            report_text = sources.render("")
+            return {
+                "messages": [AIMessage(content=report_text)],
+                "sentiment_report": report_text,
+            }
 
         system_message = _build_system_message(
             ticker=ticker,
@@ -95,8 +105,7 @@ def create_sentiment_analyst(llm):
                     # prompt, so tool-range wording would only invite a
                     # hallucinated tool call (#1130).
                     " Today's date is {current_date}; treat it as 'now' for all analysis. {instrument_context}"
-                    " " + NO_EXTERNAL_TOOLS +
-                    "\n{system_message}",
+                    " " + NO_EXTERNAL_TOOLS + "\n{system_message}",
                 ),
                 MessagesPlaceholder(variable_name="messages"),
             ]
@@ -118,6 +127,8 @@ def create_sentiment_analyst(llm):
             render_sentiment_report,
             "Sentiment Analyst",
         )
+        if sources.scope != "full":
+            report_text = sources.render(report_text)
 
         return {
             "messages": [AIMessage(content=report_text)],
@@ -145,6 +156,13 @@ def _build_system_message(
     else:
         character = "r/CryptoCurrency and r/CryptoMarkets are broad crypto communities"
     return f"""You are a financial market sentiment analyst. Your task is to produce a comprehensive sentiment report for {ticker} covering the period from {start_date} to {end_date}, drawing on three complementary data sources that have already been collected for you.
+
+Authoritative coverage scope: {SentimentSources(news_block, stocktwits_block, reddit_block).scope}.
+Only available sources may support conclusions. Missing feeds are unknown, never neutral votes.
+For news-only coverage, assess news framing only, use low confidence, and explicitly withhold retail sentiment.
+Headlines shared with the news analyst remain the same evidence, never an independent social vote.
+Social posts that merely repeat headlines add no independent directional evidence; identify actual opinion separately.
+For partial-social coverage, retain available social evidence, name missing sources, and use low confidence.
 
 ## Data sources (pre-fetched, in this prompt)
 
