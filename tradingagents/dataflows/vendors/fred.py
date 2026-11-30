@@ -8,6 +8,7 @@ A free API key (https://fred.stlouisfed.org/docs/api/api_key.html) is read from
 ``FRED_API_KEY``; if it is unset the vendor raises ``FredNotConfiguredError`` so
 the routing layer treats it as "unavailable" rather than a hard crash.
 """
+
 import logging
 import os
 from datetime import datetime, timedelta
@@ -236,9 +237,7 @@ def get_macro_data(
 
     # FRED encodes a missing observation as ".".
     points = [
-        (o["date"], o["value"])
-        for o in observations
-        if o.get("value") not in (".", None, "")
+        (o["date"], o["value"]) for o in observations if o.get("value") not in (".", None, "")
     ]
 
     header = (
@@ -247,6 +246,10 @@ def get_macro_data(
         f"- Frequency: {frequency}"
         f"{f' ({seasonal})' if seasonal else ''}\n"
         f"- Window: {start_date} to {as_of_date}\n"
+        f"- Data vintage (known as of): {pit}\n"
+        "- Publication date: unavailable from these endpoints; observation dates "
+        "identify the measured period, not publication dates. "
+        "The vintage is an availability cutoff, not a release date.\n"
     )
 
     if not points:
@@ -271,6 +274,18 @@ def get_macro_data(
     except ValueError:
         summary = f"\n**Latest:** {last_val} ({last_date})\n"
 
+    if frequency == "Monthly":
+        first_month = datetime.strptime(first_date, "%Y-%m-%d")
+        last_month = datetime.strptime(last_date, "%Y-%m-%d")
+        months = (last_month.year - first_month.year) * 12 + last_month.month - first_month.month
+        period = "year-on-year (YoY)" if months == 12 else "not year-on-year"
+        summary += (
+            f"- Latest observation month: {last_month:%Y-%m}\n"
+            f"- Comparison period: {months} months; {period} "
+            f"({first_month:%Y-%m} to {last_month:%Y-%m}); "
+            "based on observation months, not row count or publication date.\n"
+        )
+
     shown = points
     note = ""
     if len(points) > MAX_ROWS:
@@ -278,7 +293,7 @@ def get_macro_data(
         note = f"\n_(showing the most recent {MAX_ROWS} of {len(points)} observations)_\n"
 
     table = (
-        "\n| Date | Value |\n| --- | --- |\n"
+        "\n| Observation date | Value |\n| --- | --- |\n"
         + "\n".join(f"| {d} | {v} |" for d, v in shown)
         + "\n"
     )
