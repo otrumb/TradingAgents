@@ -115,7 +115,7 @@ class BacktestSummary:
         return "\n".join(lines)
 
 
-def summarize_entries(entries: list[Entry]) -> BacktestSummary:
+def summarize_entries(entries: list[Entry], min_sample: int = 5) -> BacktestSummary:
     """Keep rating aggregates compatible while separating outcome measurements."""
     resolved = [
         (entry, alpha)
@@ -145,5 +145,5 @@ def summarize_entries(entries: list[Entry]) -> BacktestSummary:
         unscored=unscored,
         holding=", ".join(sorted(windows)) or "the configured window",
         by_group={group: _score(groups[group]) for group in sorted(groups)},
-        relative_comparison=compare_relative(entries),
+        relative_comparison=compare_relative(entries, min_sample),
     )
