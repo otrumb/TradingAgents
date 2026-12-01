@@ -31,29 +31,36 @@ class SpotPriceRequest(SnapshotRequest):
     analysis_date: date | None = None
 
 
-class SpotObservation(FrozenModel):
-    asset: Asset
-    symbol: SpotSymbol
+class BinanceSpotObservation(FrozenModel):
     source: Literal["https://data-api.binance.vision"] = "https://data-api.binance.vision"
     provider: Literal["binance"] = "binance"
     market: Literal["spot"] = "spot"
     base_url: Literal["https://data-api.binance.vision"] = "https://data-api.binance.vision"
     venue: Literal["Binance Spot"] = "Binance Spot"
-    quote_currency: Literal["USDT"] = "USDT"
     retrieved_at: AwareDatetime
     server_time: AwareDatetime | None
 
     @model_validator(mode="after")
-    def identity_and_utc(self) -> Self:
-        if self.symbol != f"{self.asset}USDT":
-            raise ContextContractError(field="spot symbol")
+    def observation_utc(self) -> Self:
         for stamp in (self.retrieved_at, self.server_time):
             if stamp is not None and stamp.utcoffset() != timedelta(0):
                 raise ContextContractError(field="spot UTC timestamp")
         return self
 
 
-class CompletedDailyCandle(SpotObservation):
+class SpotObservation(BinanceSpotObservation):
+    asset: Asset
+    symbol: SpotSymbol
+    quote_currency: Literal["USDT"] = "USDT"
+
+    @model_validator(mode="after")
+    def spot_identity(self) -> Self:
+        if self.symbol != f"{self.asset}USDT":
+            raise ContextContractError(field="spot symbol")
+        return self
+
+
+class FinalizedDailyCandle(BinanceSpotObservation):
     endpoint: Literal["/api/v3/klines"] = "/api/v3/klines"
     data_source: Literal["Database"] = "Database"
     interval: Literal["1d"] = "1d"
@@ -95,6 +102,10 @@ class CompletedDailyCandle(SpotObservation):
         if not self.low <= min(self.open, self.close) <= max(self.open, self.close) <= self.high:
             raise ContextContractError(field="daily OHLC range")
         return self
+
+
+class CompletedDailyCandle(FinalizedDailyCandle, SpotObservation):
+    """Finalized USDT candle with asset-matched symbol."""
 
 
 class IntradayPrice(SpotObservation):
