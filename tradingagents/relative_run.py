@@ -8,11 +8,12 @@ from enum import StrEnum
 from pydantic import Field
 
 from tradingagents.agents.schemas import PortfolioDecision
-from tradingagents.dataflows.crypto_models import ContextContractError
+from tradingagents.dataflows.crypto_models import ContextContractError, FrozenModel
 from tradingagents.dataflows.crypto_relative import calculate_relative_baseline
 from tradingagents.dataflows.crypto_relative_models import RelativeBaseline, RelativePriceContext
 from tradingagents.dataflows.symbols import crypto_base
 from tradingagents.memory.journal_outcomes import JSONObject
+from tradingagents.memory.relative_signal import RelativeBiasProvenance
 
 
 class RelativeBias(StrEnum):
@@ -22,9 +23,8 @@ class RelativeBias(StrEnum):
     REVIEW = "REVIEW"
 
 
-class RelativePortfolioDecision(PortfolioDecision):
+class RelativePortfolioDecision(PortfolioDecision, FrozenModel):
     relative_bias_7d: RelativeBias = Field(
-        default=RelativeBias.REVIEW,
         description="Independent AI ETH-vs-BTC outlook over 7 days. rating remains absolute. "
         "ETH_OUTPERFORM / NEUTRAL / BTC_OUTPERFORM / REVIEW. Never controls Spot action or sizing.",
     )
@@ -60,7 +60,7 @@ def relative_evidence(state: dict) -> RelativePriceContext | None:
     return evidence
 
 
-def parse_relative_bias(text: str) -> RelativeBias:
+def extract_relative_bias(text: str) -> RelativeBias | None:
     labels = re.findall(
         r"(?im)^\s*(?:[-#]+\s*)?\*{0,2}(?:Relative 7-Day Bias|relative_bias_7d)"
         r"\*{0,2}\s*:\s*\*{0,2}(ETH_OUTPERFORM|NEUTRAL|BTC_OUTPERFORM|REVIEW)"
@@ -68,10 +68,12 @@ def parse_relative_bias(text: str) -> RelativeBias:
         text,
     )
     return (
-        RelativeBias(labels[0].upper())
-        if len({label.upper() for label in labels}) == 1
-        else RelativeBias.REVIEW
+        RelativeBias(labels[0].upper()) if len({label.upper() for label in labels}) == 1 else None
     )
+
+
+def parse_relative_bias(text: str) -> RelativeBias:
+    return extract_relative_bias(text) or RelativeBias.REVIEW
 
 
 def relative_prompt(state: dict) -> str:
@@ -125,5 +127,9 @@ def relative_signal(state: dict, rating: str) -> JSONObject | None:
     return {
         "absolute_bias": rating,
         "relative_bias_7d": RelativeBias(state.get("relative_bias_7d") or "REVIEW").value,
+        "relative_bias_provenance": RelativeBiasProvenance(
+            state.get("relative_bias_provenance")
+            or RelativeBiasProvenance.MISSING_OR_SCHEMA_FAILURE
+        ).value,
         "baseline": baseline_document(calculate_relative_baseline(evidence)),
     }

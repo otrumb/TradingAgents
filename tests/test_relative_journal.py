@@ -100,7 +100,13 @@ def test_invalid_new_facts_reject_before_append(tmp_path: Path) -> None:
     assert not path.exists()
 
 
-def test_record_decision_stores_ema_baseline_and_independent_relative_bias(tmp_path):
+@pytest.mark.parametrize(
+    "bias,provenance",
+    [("ETH_OUTPERFORM", "structured"), ("REVIEW", None)],
+)
+def test_record_decision_stores_ema_baseline_and_independent_relative_bias(
+    tmp_path, bias, provenance
+):
     from decimal import Decimal
 
     from tests.test_crypto_relative import evidence
@@ -122,18 +128,62 @@ def test_record_decision_stores_ema_baseline_and_independent_relative_bias(tmp_p
         "trade_date": "2024-02-29",
         "final_trade_decision": "**Rating**: Sell",
         "final_rating": "Sell",
-        "relative_bias_7d": "ETH_OUTPERFORM",
+        "relative_bias_7d": bias,
         "crypto_relative_evidence": evidence(
             Decimal(i) for i in range(50, 0, -1)
         ).model_dump_json(),
     }
+    if provenance is not None:
+        state["relative_bias_provenance"] = provenance
 
     graph.record_decision("ETHUSD", "2024-02-29", state)
 
     entry = graph.memory_log.load_entries()[0]
     assert entry["relative_signal"]["absolute_bias"] == entry["rating"] == "Sell"
-    assert entry["relative_signal"]["relative_bias_7d"] == "ETH_OUTPERFORM"
+    assert entry["relative_signal"]["relative_bias_7d"] == bias
+    assert entry["relative_signal"]["relative_bias_provenance"] == (
+        provenance or "missing_or_schema_failure"
+    )
     assert entry["relative_signal"]["baseline"]["bias"] == "BTC_OUTPERFORM"
+
+
+@pytest.mark.parametrize(
+    "bias,provenance",
+    [
+        ("ETH_OUTPERFORM", "structured"),
+        ("REVIEW", "structured_review"),
+        ("BTC_OUTPERFORM", "fallback_parsed"),
+        ("REVIEW", "fallback_parsed"),
+        ("REVIEW", "missing_or_schema_failure"),
+    ],
+)
+def test_relative_provenance_survives_journal_codec(bias, provenance):
+    document = codec.pending_document("2026-01-01", "ETHUSDT", "Underweight", "private")
+    facts = {**signal(bias), "relative_bias_provenance": provenance}
+    document["relative_signal"] = facts
+
+    record = codec.decode(codec.encode(document))[0]
+
+    assert record.entry["relative_signal"] == facts
+
+
+@pytest.mark.parametrize(
+    "bias,provenance",
+    [
+        ("REVIEW", "structured"),
+        ("ETH_OUTPERFORM", "structured_review"),
+        ("ETH_OUTPERFORM", "missing_or_schema_failure"),
+        ("REVIEW", "unknown"),
+        ("REVIEW", None),
+    ],
+)
+def test_relative_provenance_rejects_invalid_or_inconsistent_facts(bias, provenance):
+    from tradingagents.memory.relative_signal import validate_relative_signal
+
+    with pytest.raises(RelativeSignalError):
+        validate_relative_signal(
+            {**signal(bias), "relative_bias_provenance": provenance}, "Underweight"
+        )
 
 
 def test_paired_selection_opposite_predictions_exact_alpha_and_missing_extension(
@@ -153,8 +203,8 @@ def test_paired_selection_opposite_predictions_exact_alpha_and_missing_extension
     entries = [r.entry for r in codec.decode(path.read_bytes()) if r.entry is not None]
     comparison = audit.relative_comparison
 
-    assert comparison == summarize_entries(entries).relative_comparison
-    assert (comparison.candidates, comparison.count, comparison.excluded_overlap) == (4, 2, 2)
+    assert comparison == summarize_entries(entries, min_sample=1).relative_comparison
+    assert (comparison.candidates, comparison.count, comparison.excluded_overlap) == (5, 3, 2)
     assert (comparison.ai.count, comparison.ai.hit_rate, comparison.ai.mean_alpha_hex) == (
         2,
         1,
@@ -175,7 +225,7 @@ def test_paired_selection_opposite_predictions_exact_alpha_and_missing_extension
 def test_unscored_ai_keeps_same_selected_window_for_baseline(tmp_path: Path, ai: str) -> None:
     path = tmp_path / "journal"
     path.write_bytes(relative_frame(0, ai) + relative_frame(0, "BTC_OUTPERFORM", -0.5))
-    comparison = audit_journal(path).relative_comparison
+    comparison = audit_journal(path, AuditQuery(min_sample=1)).relative_comparison
     assert (comparison.count, comparison.excluded_overlap) == (1, 1)
     assert comparison.ai.count == 0
     assert comparison.baseline.count == 1
@@ -201,7 +251,7 @@ def test_btc_ai_and_eth_baseline_score_opposite_directions(tmp_path: Path) -> No
     document["relative_signal"]["baseline"].update(return_7d="0.02", bias="ETH_OUTPERFORM")
     path.write_bytes(codec.encode(document))
 
-    comparison = audit_journal(path).relative_comparison
+    comparison = audit_journal(path, AuditQuery(min_sample=1)).relative_comparison
 
     assert (comparison.ai.hit_rate, comparison.ai.mean_alpha) == (1, 0.125)
     assert (comparison.baseline.hit_rate, comparison.baseline.mean_alpha) == (0, -0.125)

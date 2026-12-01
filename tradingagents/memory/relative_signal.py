@@ -6,11 +6,19 @@ Unknown fields remain available for forward-compatible metadata.
 """
 
 from decimal import Decimal, InvalidOperation
+from enum import StrEnum
 from typing import Final
 
 from tradingagents.memory.journal_outcomes import JSONObject, JSONValue
 
 DIRECTIONS: Final = {"ETH_OUTPERFORM": 1, "BTC_OUTPERFORM": -1, "NEUTRAL": None, "REVIEW": None}
+
+
+class RelativeBiasProvenance(StrEnum):
+    STRUCTURED = "structured"
+    STRUCTURED_REVIEW = "structured_review"
+    FALLBACK_PARSED = "fallback_parsed"
+    MISSING_OR_SCHEMA_FAILURE = "missing_or_schema_failure"
 
 
 class RelativeSignalError(ValueError):
@@ -46,6 +54,20 @@ def validate_relative_signal(value: JSONValue, rating: str) -> JSONObject:
     bias = value.get("relative_bias_7d")
     if not isinstance(bias, str) or bias not in DIRECTIONS:
         raise RelativeSignalError("relative_bias_7d")
+    if "relative_bias_provenance" in value:
+        try:
+            provenance = RelativeBiasProvenance(value["relative_bias_provenance"])
+        except (ValueError, TypeError) as error:
+            raise RelativeSignalError("relative_bias_provenance") from error
+        if (provenance == RelativeBiasProvenance.STRUCTURED and bias == "REVIEW") or (
+            provenance
+            in {
+                RelativeBiasProvenance.STRUCTURED_REVIEW,
+                RelativeBiasProvenance.MISSING_OR_SCHEMA_FAILURE,
+            }
+            and bias != "REVIEW"
+        ):
+            raise RelativeSignalError("relative_bias_provenance/bias")
     baseline = value.get("baseline")
     if not isinstance(baseline, dict):
         raise RelativeSignalError("baseline")
