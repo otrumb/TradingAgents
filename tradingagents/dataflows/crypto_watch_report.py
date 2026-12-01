@@ -1,7 +1,14 @@
 """Compact watch diagnostics and hypothetical-only scenario reporting."""
 
+from decimal import Decimal
+
 from .crypto_watch_models import WatchDecision
 from .crypto_watch_scenario_models import HypotheticalOutcome
+
+
+def _number(value: Decimal | None) -> str:
+    """Round display only, retaining small rates with six significant digits."""
+    return format(value, ".6g") if value is not None else "unavailable"
 
 
 def render_watch_details(decision: WatchDecision) -> str:
@@ -19,11 +26,11 @@ def render_watch_details(decision: WatchDecision) -> str:
         decision.statuses,
         strict=True,
     ):
-        lines.append(f"{interval}: close={close}; as_of={stamp}; status={status}")
+        lines.append(f"{interval}: close={_number(close)}; as_of={stamp}; status={status}")
     for condition in decision.conditions:
         lines.append(
-            f"{condition.interval} {condition.name}: {condition.observed} "
-            f"{condition.comparison} {condition.threshold}; "
+            f"{condition.interval} {condition.name}: {_number(condition.observed)} "
+            f"{condition.comparison} {_number(condition.threshold)}; "
             f"{'met' if condition.met else 'MISSING'}; as_of={condition.as_of.isoformat()}"
         )
     plan = decision.hypothetical
@@ -34,13 +41,13 @@ def render_watch_details(decision: WatchDecision) -> str:
     lines.extend(
         (
             f"Hypothetical {plan.direction}: pending_entry; {plan.entry_rule}; price pending.",
-            f"Hypothetical invalidation: {plan.invalidation}; {plan.invalidation_rule}; "
+            f"Hypothetical invalidation: {_number(plan.invalidation)}; {plan.invalidation_rule}; "
             f"swing={plan.swing_start.isoformat()}..{plan.swing_end.isoformat()}; "
             f"confirmed_at={plan.confirmed_at.isoformat()}; decision_as_of={plan.decision_as_of.isoformat()}; "
             f"observable_at={plan.observable_at.isoformat()}.",
             f"Hypothetical outcome rule: {plan.stop_rule}; expiry=168 closed 1h bars; no profit target.",
-            f"Hypothetical costs: round_trip_fee={costs.round_trip_fee}; "
-            f"slippage_per_side={costs.slippage_per_side}; funding_debit_per_8h={costs.funding_debit_per_8h}; "
+            f"Hypothetical costs: round_trip_fee={_number(costs.round_trip_fee)}; "
+            f"slippage_per_side={_number(costs.slippage_per_side)}; funding_debit_per_8h={_number(costs.funding_debit_per_8h)}; "
             f"{costs.funding_rule}; {costs.provenance}.",
         )
     )
@@ -51,9 +58,9 @@ def render_hypothetical_outcome(outcome: HypotheticalOutcome) -> str:
     return (
         f"Hypothetical/watch-only: {outcome.status}; {outcome.reason}; "
         f"evaluated_as_of={outcome.evaluated_as_of.isoformat()}; "
-        f"entry={outcome.entry_price} at {outcome.entry_bar}; "
-        f"exit={outcome.exit_price} at {outcome.outcome_bar}; "
-        f"closed_bars={outcome.closed_holding_bars}; gross={outcome.gross_return}; "
-        f"fee+slippage={outcome.fee_slippage_return}; funding={outcome.funding_return}; "
-        f"total cost={outcome.cost_return}; net={outcome.net_return}"
+        f"entry={_number(outcome.entry_price)} at {outcome.entry_bar}; "
+        f"exit={_number(outcome.exit_price)} at {outcome.outcome_bar}; "
+        f"closed_bars={outcome.closed_holding_bars}; gross={_number(outcome.gross_return)}; "
+        f"fee+slippage={_number(outcome.fee_slippage_return)}; funding={_number(outcome.funding_return)}; "
+        f"total cost={_number(outcome.cost_return)}; net={_number(outcome.net_return)}"
     )
