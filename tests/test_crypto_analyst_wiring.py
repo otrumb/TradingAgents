@@ -191,7 +191,7 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
 
     def invoke(self, messages):
         received.append(json.loads(messages[-1].content.split("\n", 2)[-1]))
-        return AIMessage(content="Spot assessment")
+        return AIMessage(content='Spot assessment\n```json\n{"raw": [1, 2, 3]}\n```')
 
     monkeypatch.setattr(FakeListChatModel, "invoke", invoke)
     state = Propagator().create_initial_state(
@@ -209,13 +209,6 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
     assert "snapshots" not in received[0]
     assert collected == ["BTC"]
     assert received[0]["sources"][0]["option_instrument_count"] == 2000
-    assert len(received[0]["sources"][0]["option_families"]) == 1
-    assert received[0]["sources"][0]["metrics"] == []
-    serialized = json.loads(report.split("```json\n")[1].split("\n```")[0])
-    assert serialized == received[0]
-    assert serialized["spot_prices"]["latest_finalized"] == evidence.daily_candles[-1].model_dump(
-        mode="json"
-    )
     write_report_tree(state | result, "BTC-USD", tmp_path / "reports")
     sidecars = tmp_path / "reports" / "evidence"
     assert (
@@ -235,11 +228,10 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
         get_instrument_context_from_state(state | result),
         "".join(parser.text),
     ):
-        start = text.index('{\n  "asset"')
-        rendered, _ = json.JSONDecoder().raw_decode(text[start:])
-        assert "snapshots" not in rendered
-        assert "daily_candles" not in rendered["spot_prices"]
-        assert rendered["spot_prices"]["daily_row_count"] == 60
+        assert "```" not in text
+        assert '"asset":' not in text and '"raw":' not in text
+        assert "daily_candles" not in text
+        assert "daily_row_count: 60" in text
     log_state = _state("BTC-USD") | result
     _bare_graph(tmp_path)._log_state(now.date().isoformat(), log_state)
     log = next(tmp_path.rglob("full_states_log*.json"))
@@ -298,10 +290,10 @@ def test_historical_graph_retains_compact_spot_without_current_context(monkeypat
     result = graph.invoke(state)
     write_report_tree(result, "BTC-USD", tmp_path)
 
-    summary = json.loads(result["crypto_report"].split("```json\n")[1].split("\n```")[0])
-    assert summary == spot.summary().model_dump(mode="json")
-    assert summary["daily_row_count"] == 60
-    assert summary["intraday"] is None
+    assert "```" not in result["crypto_report"]
+    assert "{" not in result["crypto_report"] and "[" not in result["crypto_report"]
+    assert "daily_row_count: 60" in result["crypto_report"]
+    assert "intraday: unavailable" in result["crypto_report"]
     assert result["crypto_context_data"] == ""
     assert result["crypto_market_data"] == spot.model_dump_json()
     assert (

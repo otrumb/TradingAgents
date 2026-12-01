@@ -10,6 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from tradingagents.agents.context import get_language_instruction
 from tradingagents.agents.state import AgentState
+from tradingagents.crypto_report import render_public_evidence, without_json_dumps
 from tradingagents.dataflows.crypto_models import CryptoContext, SnapshotRequest
 from tradingagents.dataflows.crypto_spot_models import CryptoAnalystContext, SpotPriceContext
 from tradingagents.dataflows.symbols import crypto_base
@@ -35,16 +36,8 @@ def collect_crypto_report(ticker: str, trade_date: str, spot_prices: str = "") -
             "are skipped. No current endpoints were fetched."
         )
         if spot_prices:
-            unavailable += (
-                "\n\nBinance Spot evidence:\n```json\n"
-                + json.dumps(
-                    SpotPriceContext.model_validate_json(spot_prices)
-                    .summary()
-                    .model_dump(mode="json"),
-                    sort_keys=True,
-                    indent=2,
-                )
-                + "\n```"
+            unavailable += "\n\n" + render_public_evidence(
+                SpotPriceContext.model_validate_json(spot_prices)
             )
         return unavailable
     asset = crypto_base(ticker) or ticker.strip().upper()
@@ -122,10 +115,9 @@ def create_crypto_analyst(llm: BaseChatModel) -> Callable[[AgentState], CryptoRe
                 ]
             )
             report = (
-                response.text
-                + "\n\nPublic crypto evidence (provenance and finality):\n```json\n"
-                + context
-                + "\n```"
+                without_json_dumps(response.text)
+                + "\n\n"
+                + render_public_evidence(evidence.spot_prices, evidence)
             )
         return {
             "messages": [AIMessage(content=report)],
