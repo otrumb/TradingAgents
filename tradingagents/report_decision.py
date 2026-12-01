@@ -3,15 +3,18 @@
 from tradingagents.agents.rating import run_rating
 from tradingagents.crypto_pattern_report import pattern_sources, validate_patterns
 from tradingagents.dataflows.crypto_models import ContextContractError
+from tradingagents.dataflows.crypto_relative import calculate_relative_baseline
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.dataflows.crypto_watch_report import render_watch_details
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
+from tradingagents.relative_run import RelativeBias, is_relative_run, relative_evidence
 from tradingagents.spot_decision import SpotAllocation, SpotDecision, derive_spot_action
 
 
 def decision_summary(state: dict) -> str:
+    relative = relative_evidence(state)
     allocation = (
         SpotAllocation.model_validate_json(state["spot_allocation_data"])
         if state.get("spot_allocation_data")
@@ -52,9 +55,22 @@ def decision_summary(state: dict) -> str:
         )
     ):
         raise ContextContractError(field="futures watch evidence/decision consistency")
-    if allocation is None and action is None and watch is None:
+    if allocation is None and action is None and watch is None and not is_relative_run(state):
         return ""
     lines = [f"- Market Bias: {run_rating(state)}"]
+    if is_relative_run(state):
+        lines = [f"- Absolute Bias: {run_rating(state)}"]
+        lines.append(
+            f"- Relative 7-Day Bias: {RelativeBias(state.get('relative_bias_7d') or 'REVIEW').value}"
+        )
+        lines.append(
+            "- Deterministic Baseline: "
+            + (
+                calculate_relative_baseline(relative).signal.value
+                if relative is not None
+                else "UNAVAILABLE"
+            )
+        )
     if allocation is not None:
         held = allocation.held_quantity
         lines.append(

@@ -12,9 +12,11 @@ from pathlib import Path
 
 from tradingagents.agents.rating import run_rating
 from tradingagents.crypto_pattern_report import render_patterns, validate_patterns
+from tradingagents.crypto_report import without_json_dumps
 from tradingagents.dataflows.crypto_derivatives_models import DerivativesHistory
 from tradingagents.dataflows.crypto_models import CryptoContext
 from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
+from tradingagents.dataflows.crypto_relative_models import RelativePriceContext
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.report_decision import decision_summary, observed_sources
@@ -137,6 +139,8 @@ def _report_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, str
             for key in path:
                 value = (value or {}).get(key)
             if value:
+                if final_state.get("asset_type") == "crypto" or path == ("crypto_report",):
+                    value = without_json_dumps(value)
                 if agent in {"Research Manager", "Trader", "Portfolio Manager"}:
                     value = render_spot_plan(final_state, value, agent)
                 written.append((agent, filename, value))
@@ -166,6 +170,7 @@ def write_report_tree(
         ("crypto_futures_watch_evidence", "crypto_futures_watch.json", WatchSnapshot),
         ("crypto_futures_watch_data", "crypto_futures_watch_decision.json", WatchDecision),
         ("crypto_pattern_evidence", "crypto_patterns.json", CryptoPatternEvidence),
+        ("crypto_relative_evidence", "crypto_ethbtc_relative.json", RelativePriceContext),
     ):
         evidence_path = save_path / "evidence" / filename
         raw = final_state.get(key)

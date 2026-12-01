@@ -48,15 +48,17 @@ def render_spot_plan(state: Mapping, text: str, stage: str) -> str:
     if stage == "Portfolio Manager" and state.get("final_rating"):
         rating = state["final_rating"]
     if stage == "Trader":
-        action_match = re.search(r"\*\*Action\*\*:\s*(Buy|Hold|Sell)\b", text, re.IGNORECASE)
+        action_match = re.search(
+            r"\*\*(?:Action|Directional Bias)\*\*:\s*(Buy|Hold|Sell)\b", text, re.IGNORECASE
+        )
         action = action_match.group(1).capitalize() if action_match else "Hold"
         return (
-            f"**Action**: {action}\n\n"
+            f"**Directional Bias**: {action}\n\n"
             "**Reasoning**: Execution deferred to deterministic PM spot decision.\n\n"
             "**Entry Price**: unknown; no new entry authorized\n\n"
             "**Invalidation**: unknown; a spot reduction has no entry stop-loss\n\n"
             "**Position Sizing**: unknown until final PM decision; future scenario sizing unknown\n\n"
-            f"FINAL TRANSACTION PROPOSAL: **{action.upper()}**"
+            f"DIRECTIONAL BIAS: **{action.upper()}**"
         )
     label = "Recommendation" if stage == "Research Manager" else "Rating"
     lines = [f"**{label}**: {rating}"]
