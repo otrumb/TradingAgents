@@ -7,8 +7,9 @@ from typing import Final
 
 from tradingagents.agents.rating import RATING_REVIEW, action_adjusted_return
 from tradingagents.backtest_summary import OutcomeGroup, _alpha, _score, summarize_entries
+from tradingagents.journal_audit_render import primary_rows, render_audit
 from tradingagents.memory import journal_records as codec
-from tradingagents.relative_comparison import RelativeComparison
+from tradingagents.relative_comparison import RelativeComparison, compare_relative, relative_entries
 
 SCHEMA: Final = "tradingagents.journal-audit"
 
@@ -88,6 +89,7 @@ class CohortAudit:
     def aggregate(self) -> codec.JSONObject:
         return {
             "key": asdict(self.key),
+            "semantics": "legacy_absolute" if self.key.asset == "ETHUSDT" else "absolute",
             "rating": self.rating,
             "candidates": self.candidates,
             "excluded_overlap": self.excluded_overlap,
@@ -110,6 +112,8 @@ class JournalAudit:
     relative_comparison: RelativeComparison = RelativeComparison()
 
     def _primary(self, asset: str) -> tuple[CohortAudit, ...]:
+        if asset == "ETHUSDT":
+            return ()
         benchmark = {"ETHUSDT": "binance_spot:BTCUSDT", "BTCUSDT": "cash:USDT"}.get(asset)
         return tuple(
             c
@@ -124,29 +128,6 @@ class JournalAudit:
         )
 
     def render_json(self) -> str:
-        primary = []
-        for asset in sorted(set(self.query.assets)):
-            matches = [c.aggregate() for c in self._primary(asset)]
-            primary.extend(
-                matches
-                or [
-                    {
-                        "asset": asset,
-                        "window": self.query.window,
-                        "rating": self.query.rating,
-                        "count": 0,
-                        "candidates": 0,
-                        "excluded_overlap": 0,
-                        "status": "insufficient",
-                        "favorable": None,
-                        "mean_alpha": None,
-                        "mean_alpha_hex": None,
-                        "hit_rate": None,
-                        "negative_alpha_count": 0,
-                        "negative_alpha_fraction": None,
-                    }
-                ]
-            )
         return json.dumps(
             {
                 "schema": SCHEMA,
@@ -154,7 +135,7 @@ class JournalAudit:
                 "inventory": asdict(self.inventory),
                 "query": asdict(self.query),
                 "cohorts": [c.aggregate() for c in self.cohorts],
-                "primary": primary,
+                "primary": primary_rows(self),
                 "relative_comparison": self.relative_comparison.aggregate(),
             },
             allow_nan=False,
@@ -163,25 +144,7 @@ class JournalAudit:
         )
 
     def render(self) -> str:
-        lines = [
-            "Journal inventory: " + ", ".join(f"{k}={v}" for k, v in asdict(self.inventory).items())
-        ]
-        lines.append(
-            f"Advisory min_sample={self.query.min_sample}; closed intervals; earliest finish selection."
-        )
-        for asset in sorted(set(self.query.assets)):
-            matches = self._primary(asset)
-            if not matches:
-                lines.append(
-                    f"{asset} | {self.query.window} | {self.query.rating}: insufficient (n=0)"
-                )
-            for cohort in matches:
-                lines.append(
-                    f"{asset} | {cohort.key.asset_provider} | {cohort.key.benchmark} | {cohort.key.window} | {cohort.rating}: {cohort.status} (n={cohort.count}), negative_alpha_count={cohort.negative_alpha_count}, negative_alpha_fraction={cohort.negative_alpha_fraction}, mean_alpha={cohort.mean_alpha}, hit_rate={cohort.hit_rate}, favorable={cohort.favorable}"
-                )
-        if self.relative_comparison.candidates:
-            lines.append(f"Relative AI vs baseline: {self.relative_comparison.aggregate()}")
-        return "\n".join(lines)
+        return render_audit(self)
 
 
 def _sample(record: codec.Record, index: int) -> tuple[CohortKey, Sample] | None:
@@ -278,4 +241,9 @@ def audit_journal(path: Path, query: AuditQuery = AuditQuery()) -> JournalAudit:
         summary.unscored,
         complete,
     )
-    return JournalAudit(inventory, query, tuple(audits), summary.relative_comparison)
+    return JournalAudit(
+        inventory,
+        query,
+        tuple(audits),
+        compare_relative(relative_entries(records), query.min_sample),
+    )
