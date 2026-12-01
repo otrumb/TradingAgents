@@ -5,6 +5,7 @@ from math import fsum, isfinite
 
 from tradingagents.agents.rating import RATING_REVIEW, action_adjusted_return
 from tradingagents.memory.journal_records import Entry
+from tradingagents.relative_comparison import RelativeComparison, compare_relative
 
 
 def _alpha(entry: Entry) -> float | None:
@@ -84,6 +85,7 @@ class BacktestSummary:
     unscored: int = 0
     holding: str = ""
     by_group: dict[OutcomeGroup, RatingScore] = field(default_factory=dict)
+    relative_comparison: RelativeComparison = field(default_factory=RelativeComparison)
 
     def render(self) -> str:
         lines = [
@@ -101,6 +103,8 @@ class BacktestSummary:
                 f"n={score.count}, {called}, mean alpha {score.mean_alpha:+.2%}"
             )
         lines.append("")
+        if self.relative_comparison.candidates:
+            lines.append(f"Relative AI vs baseline: {self.relative_comparison.aggregate()}")
         if self.pending:
             lines.append("Pending cells are not scored above; re-run to settle them.")
         lines.append(
@@ -141,4 +145,5 @@ def summarize_entries(entries: list[Entry]) -> BacktestSummary:
         unscored=unscored,
         holding=", ".join(sorted(windows)) or "the configured window",
         by_group={group: _score(groups[group]) for group in sorted(groups)},
+        relative_comparison=compare_relative(entries),
     )

@@ -8,6 +8,7 @@ from typing import Final
 from tradingagents.agents.rating import RATING_REVIEW, action_adjusted_return
 from tradingagents.backtest_summary import OutcomeGroup, _alpha, _score, summarize_entries
 from tradingagents.memory import journal_records as codec
+from tradingagents.relative_comparison import RelativeComparison
 
 SCHEMA: Final = "tradingagents.journal-audit"
 
@@ -106,6 +107,7 @@ class JournalAudit:
     inventory: Inventory
     query: AuditQuery
     cohorts: tuple[CohortAudit, ...]
+    relative_comparison: RelativeComparison = RelativeComparison()
 
     def _primary(self, asset: str) -> tuple[CohortAudit, ...]:
         benchmark = {"ETHUSDT": "binance_spot:BTCUSDT", "BTCUSDT": "cash:USDT"}.get(asset)
@@ -153,6 +155,7 @@ class JournalAudit:
                 "query": asdict(self.query),
                 "cohorts": [c.aggregate() for c in self.cohorts],
                 "primary": primary,
+                "relative_comparison": self.relative_comparison.aggregate(),
             },
             allow_nan=False,
             sort_keys=True,
@@ -176,6 +179,8 @@ class JournalAudit:
                 lines.append(
                     f"{asset} | {cohort.key.asset_provider} | {cohort.key.benchmark} | {cohort.key.window} | {cohort.rating}: {cohort.status} (n={cohort.count}), negative_alpha_count={cohort.negative_alpha_count}, negative_alpha_fraction={cohort.negative_alpha_fraction}, mean_alpha={cohort.mean_alpha}, hit_rate={cohort.hit_rate}, favorable={cohort.favorable}"
                 )
+        if self.relative_comparison.candidates:
+            lines.append(f"Relative AI vs baseline: {self.relative_comparison.aggregate()}")
         return "\n".join(lines)
 
 
@@ -273,4 +278,4 @@ def audit_journal(path: Path, query: AuditQuery = AuditQuery()) -> JournalAudit:
         summary.unscored,
         complete,
     )
-    return JournalAudit(inventory, query, tuple(audits))
+    return JournalAudit(inventory, query, tuple(audits), summary.relative_comparison)
