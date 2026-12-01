@@ -114,3 +114,49 @@ def test_run_collects_public_spot_once_per_asset_before_render(monkeypatch, hist
     valuation = json.loads(state["portfolio_context"].split("): ")[-1])
     assert len(valuation["marks"]) == (0 if historical else 3)
     assert book.model_dump_json() == before
+
+
+@pytest.mark.parametrize("historical", [False, True])
+def test_eth_relative_collected_once_and_resume_zero_refetch(monkeypatch, historical):
+    import tradingagents.graph.trading_graph as module
+    from tradingagents.dataflows.crypto_models import SourceFailure
+    from tradingagents.dataflows.crypto_relative_models import RelativePriceContext
+    from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
+
+    calls = []
+    failure = SourceFailure(kind="transport", detail="offline")
+
+    def collect(request):
+        calls.append(request)
+        return RelativePriceContext(
+            analysis_date=request.analysis_date,
+            semantics="historical_finalized" if request.analysis_date else "current_run_only",
+            daily_failure=failure,
+            intraday_failure=None if request.analysis_date else failure,
+        )
+
+    def spot(request):
+        return SpotPriceContext(
+            asset="ETH",
+            analysis_date=request.analysis_date,
+            semantics="historical_finalized" if request.analysis_date else "current_run_only",
+            daily_failure=failure,
+            intraday_failure=None if request.analysis_date else failure,
+        )
+
+    monkeypatch.setattr(module, "collect_relative_prices", collect)
+    monkeypatch.setattr(module, "collect_spot_prices", spot)
+    monkeypatch.setattr(module, "initialize_decisions", lambda state, *args, **kwargs: state)
+    graph = object.__new__(TradingAgentsGraph)
+    graph.propagator = Propagator()
+    graph.resolve_instrument_context = lambda *args: ""
+    day = "2024-02-29" if historical else datetime.now(UTC).date().isoformat()
+
+    state = graph.create_run_state("ETHUSD", day, "crypto")
+    graph._resuming = True
+    resumed = graph.create_run_state("ETHUSD", day, "crypto")
+
+    assert resumed is None and len(calls) == 1
+    assert str(calls[0].analysis_date) == (day if historical else "None")
+    assert json.loads(state["crypto_relative_evidence"])["symbol"] == "ETHBTC"
+    assert state["relative_bias_7d"] == "REVIEW"
