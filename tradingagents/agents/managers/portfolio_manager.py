@@ -18,14 +18,25 @@ from tradingagents.agents.context import (
 from tradingagents.agents.rating import parse_rating
 from tradingagents.agents.schemas import PortfolioDecision, PortfolioRating, render_pm_decision
 from tradingagents.agents.structured import NO_EXTERNAL_TOOLS, bind_structured, invoke_structured
+from tradingagents.relative_run import (
+    RelativePortfolioDecision,
+    is_relative_run,
+    parse_relative_bias,
+    relative_prompt,
+)
 from tradingagents.spot_decision import SpotAllocation, derive_spot_action
 from tradingagents.spot_plan import benchmark_context, render_spot_plan
 
 
 def create_portfolio_manager(llm):
     structured_llm = bind_structured(llm, PortfolioDecision, "Portfolio Manager")
+    relative_llm = None
 
     def portfolio_manager_node(state) -> dict:
+        nonlocal relative_llm
+        relative = is_relative_run(state)
+        if relative and relative_llm is None:
+            relative_llm = bind_structured(llm, RelativePortfolioDecision, "Portfolio Manager")
         instrument_context = get_instrument_context_from_state(state)
         portfolio_context = get_portfolio_context_from_state(state)
 
@@ -50,6 +61,7 @@ def create_portfolio_manager(llm):
 {instrument_context}
 
 {portfolio_context}
+{relative_prompt(state)}
 
 ---
 
@@ -86,15 +98,24 @@ Write these sections, in this order, starting with the rating on its own line:
 
         # The typed rating is the decision; the rendered text only carries it.
         # Read back from text, a rating the thesis quotes could replace it.
-        decision = invoke_structured(structured_llm, prompt, "Portfolio Manager")
+        decision = invoke_structured(
+            relative_llm if relative else structured_llm, prompt, "Portfolio Manager"
+        )
+        relative_bias = "REVIEW"
         if decision is not None:
             final_trade_decision = render_pm_decision(decision)
             final_rating = decision.rating.value
+            if relative and isinstance(decision, RelativePortfolioDecision):
+                relative_bias = decision.relative_bias_7d.value
         else:
             final_trade_decision = llm.invoke(prompt).content
             final_rating = parse_rating(final_trade_decision)
+            if relative:
+                relative_bias = parse_relative_bias(final_trade_decision).value
 
         final_trade_decision = render_spot_plan(state, final_trade_decision, "Portfolio Manager")
+        if relative:
+            final_trade_decision += f"\n\n**Relative 7-Day Bias**: {relative_bias}"
 
         new_risk_debate_state = {
             "history": risk_debate_state["history"],
@@ -119,6 +140,7 @@ Write these sections, in this order, starting with the rating on its own line:
             "final_trade_decision": final_trade_decision,
             "final_rating": final_rating,
             "spot_action_data": spot_action_data,
+            **({"relative_bias_7d": relative_bias} if relative else {}),
         }
 
     return portfolio_manager_node
