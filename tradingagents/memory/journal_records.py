@@ -5,7 +5,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date as iso_date
-from typing import Final, TypedDict
+from typing import Final, NotRequired, TypedDict
 
 from tradingagents.memory.journal_outcomes import (
     JSONObject as JSONObject,
@@ -14,6 +14,7 @@ from tradingagents.memory.journal_outcomes import (
     outcome_document as outcome_document,
     valid_outcome,
 )
+from tradingagents.memory.relative_signal import RelativeSignalError, validate_relative_signal
 
 SEPARATOR: Final = "\n\n<!-- ENTRY_END -->\n\n"
 SCHEMA: Final = "tradingagents.decision-journal"
@@ -40,6 +41,7 @@ class Entry(TypedDict):
     holding_days: int | None
     provenance: JSONValue
     outcome: JSONObject | None
+    relative_signal: NotRequired[JSONObject]
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,9 +58,11 @@ def encode(document: JSONObject) -> bytes:
     return ("\x1e" + json.dumps(document, allow_nan=False, separators=(",", ":")) + "\n").encode()
 
 
-def pending_document(date: str, ticker: str, rating: str, decision: str) -> JSONObject:
+def pending_document(
+    date: str, ticker: str, rating: str, decision: str, *, relative_signal: JSONObject | None = None
+) -> JSONObject:
     """Build the v2 pending contract; prose is always JSON string data."""
-    return {
+    document: JSONObject = {
         "schema": SCHEMA,
         "version": 2,
         "date": date,
@@ -69,6 +73,9 @@ def pending_document(date: str, ticker: str, rating: str, decision: str) -> JSON
         "reflection": None,
         "provenance": None,
     }
+    if relative_signal is not None:
+        document["relative_signal"] = validate_relative_signal(relative_signal, rating)
+    return document
 
 
 def _view(document: JSONObject) -> Entry | None:
@@ -92,6 +99,11 @@ def _view(document: JSONObject) -> Entry | None:
     except ValueError:
         return None
     reflection = document.get("reflection")
+    if "relative_signal" in document:
+        try:
+            validate_relative_signal(document["relative_signal"], rating)
+        except RelativeSignalError:
+            return None
     raw = alpha = None
     days = resolved = None
     if outcome is None:
@@ -105,7 +117,7 @@ def _view(document: JSONObject) -> Entry | None:
         raw, alpha = outcome.get("raw_return"), outcome.get("alpha_return")
         days, resolved = outcome.get("holding_days"), outcome.get("resolution_date")
         raw, alpha = float(raw), float(alpha)
-    return Entry(
+    entry = Entry(
         date=date,
         ticker=ticker,
         rating=rating,
@@ -122,6 +134,9 @@ def _view(document: JSONObject) -> Entry | None:
         provenance=document.get("provenance"),
         outcome=outcome,
     )
+    if "relative_signal" in document:
+        entry["relative_signal"] = document["relative_signal"]
+    return entry
 
 
 def _legacy(raw: bytes) -> Entry | None:

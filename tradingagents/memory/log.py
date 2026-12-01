@@ -33,6 +33,8 @@ class TradingMemoryLog:
         trade_date: str,
         final_trade_decision: str,
         rating: str | None = None,
+        *,
+        relative_signal: codec.JSONObject | None = None,
     ) -> None:
         """Append pending entry at end of propagate(). No LLM call.
 
@@ -46,7 +48,13 @@ class TradingMemoryLog:
                 return
             rating = rating or parse_rating(final_trade_decision)
             entry = codec.encode(
-                codec.pending_document(trade_date, ticker, rating, final_trade_decision)
+                codec.pending_document(
+                    trade_date,
+                    ticker,
+                    rating,
+                    final_trade_decision,
+                    relative_signal=relative_signal,
+                )
             )
             with self._log_path.open("ab") as file:
                 file.write(entry)
