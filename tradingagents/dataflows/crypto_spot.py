@@ -1,12 +1,19 @@
 """GET-only Binance public Spot collection for current and dated daily evidence."""
 
 from datetime import UTC, datetime, time, timedelta
-from typing import Final
+from typing import Final, assert_never, overload
 
 import requests
 from pydantic import TypeAdapter, ValidationError
 
 from .crypto_models import ContextContractError, SnapshotRequest, SourceFailure
+from .crypto_relative_models import (
+    RelativeDailyCandle,
+    RelativeIntradayPrice,
+    RelativePriceContext,
+    RelativePriceRequest,
+    RelativeTickerPrice,
+)
 from .crypto_spot_models import (
     CompletedDailyCandle,
     IntradayPrice,
@@ -33,11 +40,38 @@ def public_get(session: requests.Session, path: str, timeout: float) -> str:
         return response.text
 
 
-def collect_spot_prices(request: SpotPriceRequest | SnapshotRequest) -> SpotPriceContext:
+@overload
+def collect_spot_prices(request: RelativePriceRequest) -> RelativePriceContext: ...
+
+
+@overload
+def collect_spot_prices(request: SpotPriceRequest | SnapshotRequest) -> SpotPriceContext: ...
+
+
+def collect_spot_prices(
+    request: SpotPriceRequest | SnapshotRequest | RelativePriceRequest,
+) -> SpotPriceContext | RelativePriceContext:
     """Keep clock/candle failure local; ticker remains separate usable evidence."""
-    symbol = SYMBOL.validate_python(f"{request.asset}USDT")
-    dated = SpotPriceRequest.model_validate(request.model_dump())
-    daily: tuple[CompletedDailyCandle, ...] = ()
+    match request:
+        case RelativePriceRequest():
+            symbol = request.symbol
+            dated = request
+            candle_model = RelativeDailyCandle
+            ticker_model = RelativeTickerPrice
+            intraday_model = RelativeIntradayPrice
+            context_model = RelativePriceContext
+            identity = {"symbol": symbol}
+        case SnapshotRequest():
+            symbol = SYMBOL.validate_python(f"{request.asset}USDT")
+            dated = SpotPriceRequest.model_validate(request.model_dump())
+            candle_model = CompletedDailyCandle
+            ticker_model = TickerPrice
+            intraday_model = IntradayPrice
+            context_model = SpotPriceContext
+            identity = {"asset": request.asset, "symbol": symbol}
+        case unreachable:
+            assert_never(unreachable)
+    daily = ()
     intraday = None
     server_time = None
     daily_failure = None
@@ -69,9 +103,8 @@ def collect_spot_prices(request: SpotPriceRequest | SnapshotRequest) -> SpotPric
             daily = tuple(
                 sorted(
                     (
-                        CompletedDailyCandle(
-                            asset=request.asset,
-                            symbol=symbol,
+                        candle_model(
+                            **identity,
                             retrieved_at=retrieved_at,
                             server_time=server_time,
                             analysis_date=dated.analysis_date,
@@ -102,22 +135,23 @@ def collect_spot_prices(request: SpotPriceRequest | SnapshotRequest) -> SpotPric
         if daily_failure is not None:
             daily = ()
         if dated.analysis_date is not None:
-            return SpotPriceContext(
-                asset=request.asset,
+            return context_model(
+                **{k: v for k, v in identity.items() if k in context_model.model_fields},
                 semantics="historical_finalized",
                 analysis_date=dated.analysis_date,
                 daily_candles=daily,
                 daily_failure=daily_failure,
             )
         try:
-            ticker = TickerPrice.model_validate_json(
+            ticker = ticker_model.model_validate_json(
                 public_get(
                     session, f"/api/v3/ticker/price?symbol={symbol}", request.timeout_seconds
                 )
             )
-            intraday = IntradayPrice(
-                asset=request.asset,
-                symbol=ticker.symbol,
+            if ticker.symbol != symbol:
+                raise ContextContractError(field="spot ticker symbol")
+            intraday = intraday_model(
+                **identity,
                 retrieved_at=datetime.now(UTC),
                 server_time=server_time,
                 price=ticker.price,
@@ -128,8 +162,8 @@ def collect_spot_prices(request: SpotPriceRequest | SnapshotRequest) -> SpotPric
             intraday_failure = SourceFailure(kind="transport", detail=type(exc).__name__)
         except (ValidationError, ContextContractError) as exc:
             intraday_failure = SourceFailure(kind="parse", detail=str(exc))
-    return SpotPriceContext(
-        asset=request.asset,
+    return context_model(
+        **{k: v for k, v in identity.items() if k in context_model.model_fields},
         daily_candles=daily,
         intraday=intraday,
         daily_failure=daily_failure,
