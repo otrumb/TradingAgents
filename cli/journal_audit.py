@@ -17,7 +17,7 @@ def journal_audit(
     ] = "5",
     json_output: Annotated[bool, typer.Option("--json", help="Emit metadata JSON only.")] = False,
 ) -> None:
-    """Inventory journal and audit ETHUSDT/BTCUSDT utc_days:7 Underweight calls."""
+    """Audit ETH relative predictions and BTC/cash Underweight calls over utc_days:7."""
     try:
         result = audit_journal(
             path if path is not None else Path(DEFAULT_CONFIG["memory_log_path"]),

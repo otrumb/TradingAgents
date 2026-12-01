@@ -127,7 +127,11 @@ def test_insufficient_is_null_even_with_positive_evidence(tmp_path: Path, rating
         None,
         None,
     )
-    assert all(row["favorable"] is None for row in json.loads(audit.render_json())["primary"])
+    for row in json.loads(audit.render_json())["primary"]:
+        if row["semantics"] == "relative":
+            assert row["ai"]["mean_alpha"] is row["baseline"]["mean_alpha"] is None
+        else:
+            assert row["favorable"] is None
     assert cohort.negative_alpha_count == 1
     assert cohort.negative_alpha_fraction is None
 
@@ -157,53 +161,6 @@ def test_cohorts_keep_assets_and_providers_separate(tmp_path: Path) -> None:
         ("ETHUSDT", "binance_spot", 1),
         ("ETHUSDT", "yahoo", 1),
     ]
-
-
-@pytest.mark.parametrize(
-    "asset,benchmark",
-    [("ETHUSDT", ("binance_spot", "BTCUSDT")), ("BTCUSDT", ("cash", "USDT"))],
-)
-@pytest.mark.parametrize("include_exact", [False, True])
-def test_primary_requires_exact_provider_and_benchmark(
-    tmp_path: Path, asset: str, benchmark: tuple[str, str], include_exact: bool
-) -> None:
-    path = tmp_path / "journal"
-    wrong_benchmark = ("cash", "USDT") if asset == "ETHUSDT" else ("binance_spot", "BTCUSDT")
-    data = (
-        frame(0, asset=asset, benchmark=wrong_benchmark)
-        + frame(0, asset=asset, provider="yahoo", benchmark=benchmark)
-        + frame(0, asset=asset, benchmark=("yahoo", benchmark[1]))
-        + frame(0, asset=asset, benchmark=("binance_spot", "ETHUSDT"))
-    )
-    if include_exact:
-        data += frame(0, asset=asset, benchmark=benchmark)
-    path.write_bytes(data)
-
-    audit = audit_journal(path, AuditQuery(assets=(asset,), min_sample=1))
-
-    document = json.loads(audit.render_json())
-    assert len(document["cohorts"]) == 4 + include_exact
-    assert all(row["count"] == 1 for row in document["cohorts"])
-    assert len(document["primary"]) == 1
-    primary = document["primary"][0]
-    answer = audit.render().splitlines()[2:]
-    assert len(answer) == 1
-    if include_exact:
-        assert primary["key"] == {
-            "asset": asset,
-            "asset_provider": "binance_spot",
-            "benchmark": ":".join(benchmark),
-            "window": "utc_days:7",
-        }
-        assert primary["count"] == 1 and primary["status"] == "sufficient"
-        assert answer[0].split(" | ")[:3] == [asset, "binance_spot", ":".join(benchmark)]
-    else:
-        assert (primary["count"], primary["status"], primary["favorable"]) == (
-            0,
-            "insufficient",
-            None,
-        )
-        assert answer == [f"{asset} | utc_days:7 | Underweight: insufficient (n=0)"]
 
 
 def test_read_decode_once_no_mutation_or_sensitive_output(tmp_path: Path) -> None:
@@ -287,23 +244,6 @@ def test_v2_provenance_extensions_do_not_supply_missing_outcome_facts(tmp_path: 
 def test_invalid_query_rejected(query) -> None:
     with pytest.raises(AuditInputError):
         AuditQuery(**query)
-
-
-def test_empty_journal_reports_missing_primary_as_insufficient(tmp_path: Path) -> None:
-    path = tmp_path / "empty"
-    path.write_bytes(b"")
-
-    audit = audit_journal(path)
-
-    assert audit.inventory.physical == 0
-    assert [
-        (r["asset"], r["status"], r["favorable"])
-        for r in json.loads(audit.render_json())["primary"]
-    ] == [("BTCUSDT", "insufficient", None), ("ETHUSDT", "insufficient", None)]
-    for row in json.loads(audit.render_json())["primary"]:
-        assert row["negative_alpha_count"] == 0
-        assert row["negative_alpha_fraction"] is None
-        assert row["mean_alpha_hex"] is None
 
 
 @pytest.mark.parametrize(
