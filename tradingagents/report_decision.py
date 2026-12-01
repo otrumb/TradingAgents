@@ -9,7 +9,12 @@ from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.dataflows.crypto_watch_report import render_watch_details
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
-from tradingagents.relative_run import RelativeBias, is_relative_run, relative_evidence
+from tradingagents.relative_run import (
+    RelativeBias,
+    RelativeBiasProvenance,
+    is_relative_run,
+    relative_evidence,
+)
 from tradingagents.spot_decision import SpotAllocation, SpotDecision, derive_spot_action
 
 
@@ -62,6 +67,14 @@ def decision_summary(state: dict) -> str:
         lines = [f"- Absolute Bias: {run_rating(state)}"]
         lines.append(
             f"- Relative 7-Day Bias: {RelativeBias(state.get('relative_bias_7d') or 'REVIEW').value}"
+        )
+        lines.append(
+            "- Relative Bias Provenance: "
+            + (
+                RelativeBiasProvenance(state["relative_bias_provenance"]).value
+                if state.get("relative_bias_provenance")
+                else "unavailable (legacy state)"
+            )
         )
         lines.append(
             "- Deterministic Baseline: "

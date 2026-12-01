@@ -116,8 +116,8 @@ def test_report_replaces_legacy_execution_prose_but_preserves_certified_reductio
 
 
 @pytest.mark.parametrize("structured", [False, True])
-@pytest.mark.parametrize("relative", ["ETH_OUTPERFORM", "BTC_OUTPERFORM", "REVIEW"])
-def test_eth_relative_judgment_never_changes_absolute_spot_action(structured, relative):
+@pytest.mark.parametrize("relative", ["ETH_OUTPERFORM", "BTC_OUTPERFORM", "NEUTRAL", "REVIEW"])
+def test_eth_relative_judgment_never_changes_absolute_spot_action(tmp_path, structured, relative):
     from tradingagents.relative_run import RelativePortfolioDecision
 
     class RelativeLLM(PlanLLM):
@@ -151,9 +151,18 @@ def test_eth_relative_judgment_never_changes_absolute_spot_action(structured, re
     result = create_portfolio_manager(RelativeLLM(structured))(state)
 
     assert result["relative_bias_7d"] == relative
+    expected_provenance = (
+        ("structured_review" if relative == "REVIEW" else "structured")
+        if structured
+        else "fallback_parsed"
+    )
+    assert result["relative_bias_provenance"] == expected_provenance
     assert result["final_rating"] == "Sell"
     action = SpotDecision.model_validate_json(result["spot_action_data"])
     assert action.action == "SELL" and action.quantity == 2
+    state.update(result)
+    report = write_report_tree(state, "ETHUSD", tmp_path, html=False)
+    assert f"Relative Bias Provenance: {expected_provenance}" in report.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
@@ -171,12 +180,78 @@ def test_relative_fallback_requires_unambiguous_explicit_label(text, expected):
     assert parse_relative_bias(text) == expected
 
 
-def test_missing_structured_relative_bias_defaults_review_without_losing_absolute_rating():
+def test_missing_structured_relative_bias_fails_schema():
+    from pydantic import ValidationError
+
     from tradingagents.relative_run import RelativePortfolioDecision
 
-    decision = RelativePortfolioDecision(
-        rating="Buy", executive_summary="Absolute upside", investment_thesis="USD evidence"
-    )
+    with pytest.raises(ValidationError) as error:
+        RelativePortfolioDecision(
+            rating="Buy", executive_summary="Absolute upside", investment_thesis="USD evidence"
+        )
+    assert [(e["loc"], e["type"]) for e in error.value.errors()] == [
+        (("relative_bias_7d",), "missing")
+    ]
 
-    assert decision.relative_bias_7d == "REVIEW"
-    assert decision.rating == "Buy"
+
+@pytest.mark.parametrize("schema_failure", [False, True])
+@pytest.mark.parametrize(
+    "text,bias,provenance",
+    [
+        ("No relative call", "REVIEW", "missing_or_schema_failure"),
+        (
+            "Relative 7-Day Bias: ETH_OUTPERFORM\nRelative 7-Day Bias: BTC_OUTPERFORM",
+            "REVIEW",
+            "missing_or_schema_failure",
+        ),
+        ("Relative 7-Day Bias: REVIEW", "REVIEW", "fallback_parsed"),
+        ("Relative 7-Day Bias: BTC_OUTPERFORM", "BTC_OUTPERFORM", "fallback_parsed"),
+    ],
+)
+def test_relative_fallback_records_parse_or_failure_without_changing_spot(
+    schema_failure, text, bias, provenance
+):
+    from tradingagents.relative_run import RelativePortfolioDecision
+
+    class InvalidBound:
+        def invoke(self, prompt):
+            return RelativePortfolioDecision(
+                rating="Buy", executive_summary="USD upside", investment_thesis="Evidence"
+            )
+
+    class FallbackLLM:
+        def with_structured_output(self, schema):
+            if not schema_failure:
+                raise NotImplementedError
+            return InvalidBound()
+
+        def invoke(self, prompt):
+            return AIMessage(f"**Rating**: Sell\n{text}")
+
+    llm = FallbackLLM()
+    state = Propagator().create_initial_state("ETHUSD", "2024-02-29", "crypto")
+    state["investment_plan"] = state["trader_investment_plan"] = "analysis"
+    state["spot_allocation_data"] = SpotAllocation(
+        ticker="ETH-USD", held_quantity=Decimal(2), exit_on_sell=True
+    ).model_dump_json()
+
+    result = create_portfolio_manager(llm)(state)
+
+    assert result["relative_bias_7d"] == bias
+    assert result["relative_bias_provenance"] == provenance
+    assert result["final_rating"] == "Sell"
+    action = SpotDecision.model_validate_json(result["spot_action_data"])
+    assert action.action == "SELL" and action.quantity == 2
+
+
+@pytest.mark.parametrize("ticker,asset_type", [("BTCUSD", "crypto"), ("AAPL", "stock")])
+@pytest.mark.parametrize("structured", [False, True])
+def test_non_eth_portfolio_decisions_do_not_gain_relative_fields(ticker, asset_type, structured):
+    state = Propagator().create_initial_state(ticker, "2024-02-29", asset_type)
+    state["investment_plan"] = state["trader_investment_plan"] = "analysis"
+
+    result = create_portfolio_manager(PlanLLM(structured))(state)
+
+    assert result["final_rating"] == "Sell"
+    assert "relative_bias_7d" not in result
+    assert "relative_bias_provenance" not in result

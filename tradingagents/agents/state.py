@@ -3,6 +3,8 @@ from typing import Annotated
 from langgraph.graph import MessagesState
 from typing_extensions import TypedDict
 
+from tradingagents.memory.relative_signal import RelativeBiasProvenance
+
 
 # Researcher team state
 class InvestDebateState(TypedDict):
@@ -51,6 +53,9 @@ class AgentState(MessagesState):
     crypto_pattern_report: Annotated[str, "Compact descriptive CryptoPatternSummary JSON"]
     crypto_relative_evidence: Annotated[str, "Validated ETHBTC run-start RelativePriceContext JSON"]
     relative_bias_7d: Annotated[str, "Independent AI ETH-vs-BTC 7-day bias; never Spot policy"]
+    relative_bias_provenance: Annotated[
+        RelativeBiasProvenance, "Source of relative judgment, including missing/schema failure"
+    ]
 
     # researcher team discussion step
     investment_debate_state: Annotated[
