@@ -49,6 +49,8 @@ class AgentState(MessagesState):
     crypto_futures_watch_data: Annotated[str, "Deterministic 1d/4h/1h futures watch decision"]
     crypto_pattern_evidence: Annotated[str, "Canonical descriptive CryptoPatternEvidence JSON"]
     crypto_pattern_report: Annotated[str, "Compact descriptive CryptoPatternSummary JSON"]
+    crypto_relative_evidence: Annotated[str, "Validated ETHBTC run-start RelativePriceContext JSON"]
+    relative_bias_7d: Annotated[str, "Independent AI ETH-vs-BTC 7-day bias; never Spot policy"]
 
     # researcher team discussion step
     investment_debate_state: Annotated[

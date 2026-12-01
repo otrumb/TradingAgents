@@ -67,6 +67,8 @@ class Propagator:
             "crypto_context_data": "",
             "crypto_derivatives_data": "",
             "crypto_market_data": crypto_market_data,
+            "crypto_relative_evidence": "",
+            "relative_bias_7d": "",
             "spot_allocation_data": "",
             "spot_action_data": "",
             "crypto_futures_watch_evidence": "",
