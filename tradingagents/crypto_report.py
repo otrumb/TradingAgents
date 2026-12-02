@@ -9,6 +9,34 @@ from tradingagents.dataflows.crypto_models import CryptoContext
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 
 
+def project_crypto_prose(text: str, role: str) -> str:
+    """Keep first whitespace-equal prose per section, in original claim order.
+
+    Role labels duplicate the report's agent heading. Strip only that role's
+    line prefixes; never strip a quoted opposing role. Deduplicate only complete
+    whitespace-equivalent paragraphs. Tables and fenced blocks remain intact.
+    Only the proposal label changes; opinions and evidence are not rewritten.
+    """
+    roles = {role, role.replace("Researcher", "Analyst")}
+    prefix = "|".join(re.escape(name) for name in sorted(roles))
+    text = re.sub(rf"(?m)^[ \t]*(?:(?:{prefix}):[ \t]*)+", "", text)
+    text = re.sub(r"(?m)^([ \t]*)FINAL TRANSACTION PROPOSAL:", r"\1DIRECTIONAL OPINION:", text)
+    paragraphs: list[str] = []
+    seen: set[str] = set()
+    for paragraph in re.split(r"\n[ \t]*\n", text):
+        if not paragraph.strip():
+            continue
+        # Structural Markdown may repeat rows or delimiters with meaning.
+        if "|" in paragraph or "```" in paragraph or "~~~" in paragraph:
+            paragraphs.append(paragraph)
+            continue
+        key = " ".join(paragraph.split())
+        if key not in seen:
+            paragraphs.append(paragraph)
+            seen.add(key)
+    return "\n\n".join(paragraphs)
+
+
 def _evidence_lines(value: JsonValue, depth: int = 0) -> list[str]:
     """Render summary fields as nested Markdown, without JSON containers."""
     lines = []
