@@ -73,6 +73,7 @@ def test_futures_display_rounding_preserves_exact_sidecar(watch_wire, tmp_path: 
     state = {
         "asset_type": "crypto",
         "company_of_interest": "BTC-USD",
+        "market_report": "Repeated claim.\n\nRepeated claim.\n\nFINAL TRANSACTION PROPOSAL: BUY",
         "crypto_futures_watch_evidence": snapshot.model_dump_json(),
         "crypto_futures_watch_data": original.model_dump_json(),
     }
@@ -89,3 +90,8 @@ def test_futures_display_rounding_preserves_exact_sidecar(watch_wire, tmp_path: 
         )
         == original
     )
+    write_report_tree(
+        {"asset_type": "crypto", "company_of_interest": "BTC-USD"}, "BTC-USD", tmp_path
+    )
+    assert not (tmp_path / "evidence/crypto_futures_watch.json").exists()
+    assert not (tmp_path / "evidence/crypto_futures_watch_decision.json").exists()

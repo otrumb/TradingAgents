@@ -12,7 +12,7 @@ from pathlib import Path
 
 from tradingagents.agents.rating import run_rating
 from tradingagents.crypto_pattern_report import render_patterns, validate_patterns
-from tradingagents.crypto_report import without_json_dumps
+from tradingagents.crypto_report import project_crypto_prose, without_json_dumps
 from tradingagents.dataflows.crypto_derivatives_models import DerivativesHistory
 from tradingagents.dataflows.crypto_models import CryptoContext
 from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
@@ -143,6 +143,8 @@ def _report_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, str
                     value = without_json_dumps(value)
                 if agent in {"Research Manager", "Trader", "Portfolio Manager"}:
                     value = render_spot_plan(final_state, value, agent)
+                elif final_state.get("asset_type") == "crypto":
+                    value = project_crypto_prose(value, agent)
                 written.append((agent, filename, value))
         if written:
             parts.append((heading, folder, written))

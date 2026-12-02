@@ -10,6 +10,7 @@ from cli.models import AnalystType, AssetType
 from cli.prompts import detect_asset_type, parse_analysts
 from tradingagents.agents.analysts import crypto_analyst
 from tradingagents.agents.context import get_instrument_context_from_state
+from tradingagents.crypto_report import project_crypto_prose
 from tradingagents.dataflows import crypto_context, crypto_spot
 from tradingagents.dataflows.crypto_models import CryptoContext
 from tradingagents.dataflows.crypto_spot_models import CryptoAnalystContext, SpotPriceContext
@@ -219,7 +220,9 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
         CryptoContext.model_validate_json((sidecars / "crypto_context.json").read_text())
         == full_context
     )
-    assert (tmp_path / "reports" / "1_analysts" / "crypto.md").read_text() == report
+    assert (tmp_path / "reports" / "1_analysts" / "crypto.md").read_text() == project_crypto_prose(
+        report, "Crypto Context"
+    )
     parser = ReportHTML()
     parser.feed((tmp_path / "reports" / "complete_report.html").read_text())
     for text in (
