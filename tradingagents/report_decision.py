@@ -4,6 +4,7 @@ from tradingagents.agents.rating import run_rating
 from tradingagents.crypto_pattern_report import pattern_sources, validate_patterns
 from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_relative import calculate_relative_baseline
+from tradingagents.dataflows.crypto_relative_models import RelativeBaselineSignal
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
@@ -12,6 +13,7 @@ from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
 from tradingagents.relative_run import (
     RelativeBias,
     RelativeBiasProvenance,
+    decimal_text,
     is_relative_run,
     relative_evidence,
 )
@@ -68,20 +70,36 @@ def decision_summary(state: dict) -> str:
         lines.append(
             f"- Relative 7-Day Bias: {RelativeBias(state.get('relative_bias_7d') or 'REVIEW').value}"
         )
+        baseline = calculate_relative_baseline(relative) if relative is not None else None
+        if baseline is not None and baseline.signal != RelativeBaselineSignal.UNAVAILABLE:
+            assert baseline.ema20 is not None
+            assert baseline.ema50 is not None
+            assert baseline.momentum_7d is not None
+            lines.extend(
+                [
+                    f"- ETHBTC Close: {decimal_text(baseline.evidence.daily_candles[-1].close)}",
+                    f"- ETHBTC EMA20: {decimal_text(baseline.ema20)}",
+                    f"- ETHBTC EMA50: {decimal_text(baseline.ema50)}",
+                    f"- ETHBTC 7-Day Momentum (fraction): {decimal_text(baseline.momentum_7d)}",
+                ]
+            )
+        lines.append(
+            "- Deterministic Baseline: "
+            + (baseline.signal.value if baseline is not None else "UNAVAILABLE")
+        )
+        if baseline is not None and baseline.signal != RelativeBaselineSignal.UNAVAILABLE:
+            lines.append(
+                "- ETHBTC Baseline Rule: EMA20 > EMA50 and 7-day momentum > 0 gives "
+                "ETH_OUTPERFORM; EMA20 < EMA50 and momentum < 0 gives BTC_OUTPERFORM; "
+                "otherwise NEUTRAL. Uses finalized daily closes; momentum is "
+                "close / close 7 days earlier - 1. Baseline is independent of AI relative bias."
+            )
         lines.append(
             "- Relative Bias Provenance: "
             + (
                 RelativeBiasProvenance(state["relative_bias_provenance"]).value
                 if state.get("relative_bias_provenance")
                 else "unavailable (legacy state)"
-            )
-        )
-        lines.append(
-            "- Deterministic Baseline: "
-            + (
-                calculate_relative_baseline(relative).signal.value
-                if relative is not None
-                else "UNAVAILABLE"
             )
         )
     if allocation is not None:
