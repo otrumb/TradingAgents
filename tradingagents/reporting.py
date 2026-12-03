@@ -148,6 +148,23 @@ def _report_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, str
                 written.append((agent, filename, value))
         if written:
             parts.append((heading, folder, written))
+    if final_state.get("asset_type") == "crypto":
+        review_label = (
+            "- Authority: non-authoritative\n"
+            "- Execution: non-executable\n"
+            "- Purpose: for review only\n"
+            "- Actionable surface: Decision Summary only\n\n"
+        )
+        parts = [
+            (
+                heading,
+                folder,
+                [(agent, filename, review_label + text) for agent, filename, text in written]
+                if folder != "0_summary"
+                else written,
+            )
+            for heading, folder, written in parts
+        ]
     return parts
 
 

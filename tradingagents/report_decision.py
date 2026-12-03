@@ -102,6 +102,18 @@ def decision_summary(state: dict) -> str:
                 else "unavailable (legacy state)"
             )
         )
+    if state.get("asset_type") == "crypto":
+        lines.extend(
+            [
+                "- Authority: authoritative",
+                "- Actionable surface: Decision Summary only",
+                "- Spot review authority: non-executable",
+                "- Spot review levels: unavailable (no typed Spot review levels)",
+                "- Futures authority: watch-only",
+                "- Execution scope: Spot Action only; NO TRADE authorizes no order; "
+                "Spot review and Futures triggers authorize no orders.",
+            ]
+        )
     if allocation is not None:
         held = allocation.held_quantity
         lines.append(
