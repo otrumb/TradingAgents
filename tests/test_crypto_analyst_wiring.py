@@ -220,9 +220,10 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
         CryptoContext.model_validate_json((sidecars / "crypto_context.json").read_text())
         == full_context
     )
-    assert (tmp_path / "reports" / "1_analysts" / "crypto.md").read_text() == project_crypto_prose(
-        report, "Crypto Context"
-    )
+    public_crypto = (tmp_path / "reports" / "1_analysts" / "crypto.md").read_text()
+    assert "- Authority: non-authoritative" in public_crypto
+    assert "- Execution: non-executable" in public_crypto
+    assert public_crypto.endswith(project_crypto_prose(report, "Crypto Context"))
     parser = ReportHTML()
     parser.feed((tmp_path / "reports" / "complete_report.html").read_text())
     for text in (

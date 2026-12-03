@@ -159,7 +159,9 @@ def test_report_summary_sidecar_and_reuse_preserve_prose(monkeypatch, tmp_path):
     assert "Market Bias: Sell" in text and "Spot Action: NO TRADE; quantity 0" in text
     assert "1d bias neutral, 4h setup neutral, 1h trigger neutral" in text
     assert "Data vendors: prices configured" in text
-    assert (tmp_path / "5_portfolio/decision.md").read_text() == state["final_trade_decision"]
+    assert (
+        (tmp_path / "5_portfolio/decision.md").read_text().endswith(state["final_trade_decision"])
+    )
     assert saved == json.loads(state["crypto_futures_watch_evidence"])
     assert not {"quantity", "leverage", "stop", "target", "orders", "sizing"}.intersection(saved)
 
