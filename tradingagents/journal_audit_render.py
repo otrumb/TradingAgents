@@ -61,13 +61,17 @@ def primary_rows(audit: "JournalAudit") -> list[JSONObject]:
 def render_audit(audit: "JournalAudit") -> str:
     lines = [
         "Journal inventory: " + ", ".join(f"{k}={v}" for k, v in asdict(audit.inventory).items()),
-        f"Advisory min_sample={audit.query.min_sample}; closed intervals; earliest finish selection.",
+        f"Advisory min_sample={audit.query.min_sample}; closed intervals; earliest finish selection "
+        "across ratings within each exact cohort; shared endpoints overlap. "
+        "Non-overlap does not establish statistical independence.",
     ]
     for row in primary_rows(audit):
         if row["semantics"] == "relative":
             lines.append(
                 f"ETHUSDT | binance_spot | binance_spot:BTCUSDT | {audit.query.window} | "
-                f"relative: total={row['total']}, AI={row['ai']}, baseline={row['baseline']}"
+                f"relative: candidates={row['candidates']}, selected={row['count']}, "
+                f"excluded_overlap={row['excluded_overlap']}, total={row['total']}, "
+                f"AI={row['ai']}, baseline={row['baseline']}"
             )
             continue
         key = row.get("key")
@@ -75,6 +79,8 @@ def render_audit(audit: "JournalAudit") -> str:
             lines.append(
                 f"{key['asset']} | {key['asset_provider']} | {key['benchmark']} | "
                 f"{key['window']} | {row['rating']}: {row['status']} (n={row['count']}), "
+                f"candidates={row['candidates']}, selected={row['count']}, "
+                f"excluded_overlap={row['excluded_overlap']}, "
                 f"negative_alpha_count={row['negative_alpha_count']}, "
                 f"negative_alpha_fraction={row['negative_alpha_fraction']}, "
                 f"mean_alpha={row['mean_alpha']}, hit_rate={row['hit_rate']}, "
