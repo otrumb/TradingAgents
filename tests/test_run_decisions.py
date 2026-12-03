@@ -155,7 +155,9 @@ def test_report_summary_sidecar_and_reuse_preserve_prose(monkeypatch, tmp_path):
     )
     text = path.read_text(encoding="utf-8")
     saved = json.loads((tmp_path / "evidence/crypto_futures_watch.json").read_text())
-    assert text.index("## Decision Summary") < text.index("## I. Analyst")
+    assert "## Decision Summary" in text
+    assert "Market analysis" not in text
+    assert "Original prose" not in text
     assert "Market Bias: Sell" in text and "Spot Action: NO TRADE; quantity 0" in text
     assert "1d bias neutral, 4h setup neutral, 1h trigger neutral" in text
     assert "Data vendors: prices configured" in text

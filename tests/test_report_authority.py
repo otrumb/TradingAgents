@@ -64,15 +64,17 @@ def test_no_trade_summary_owns_authority_and_prose_cannot_supply_levels(tmp_path
             assert review["Execution"] == "non-executable"
             assert review["Purpose"] == "for review only"
             assert review["Actionable surface"] == parsed["Actionable surface"]
-    assert "Volume remains weak." in parts[1][2][0][2]
+    assert all("Volume remains weak." not in text for _, _, rows in parts for _, _, text in rows)
 
     path = write_report_tree(state, ticker, tmp_path, html=False)
     for _heading, folder, written in parts:
         for _agent, filename, text in written:
-            assert (tmp_path / folder / filename).read_text(encoding="utf-8") == text
+            saved = (tmp_path / folder / filename).read_text(encoding="utf-8")
+            expected = text if folder == "0_summary" else "# Reference Appendix\n\n" + text
+            assert saved == expected
     sections = path.read_text(encoding="utf-8").split("\n## ")[1:]
     assert fields(sections[0])["Authority"] == "authoritative"
-    assert all(fields(section)["Authority"] == "non-authoritative" for section in sections[1:])
+    assert len(sections) == 1
 
 
 def test_stock_report_retains_original_sections_and_content(tmp_path):
@@ -113,13 +115,12 @@ def test_supported_altcoin_action_is_withheld_from_all_report_surfaces(tmp_path)
 
     write_report_tree(state, "XRP-USD", tmp_path, html=True)
 
-    for path in (
-        tmp_path / "1_analysts" / "market.md",
-        tmp_path / "complete_report.md",
-        tmp_path / "complete_report.html",
-    ):
+    appendix = (tmp_path / "1_analysts" / "market.md").read_text(encoding="utf-8")
+    assert "Price fell 1%." in appendix
+    assert "short XRP at $1" not in appendix
+    for path in (tmp_path / "complete_report.md", tmp_path / "complete_report.html"):
         text = path.read_text(encoding="utf-8")
-        assert "Price fell 1%." in text
+        assert "Price fell 1%." not in text
         assert "short XRP at $1" not in text
 
 

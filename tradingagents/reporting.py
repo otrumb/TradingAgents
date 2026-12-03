@@ -11,7 +11,6 @@ from datetime import datetime
 from pathlib import Path
 
 from tradingagents.agents.rating import run_rating
-from tradingagents.crypto_pattern_report import render_patterns, validate_patterns
 from tradingagents.crypto_report import project_crypto_prose, without_json_dumps
 from tradingagents.dataflows.crypto_derivatives_models import DerivativesHistory
 from tradingagents.dataflows.crypto_models import CryptoContext
@@ -19,7 +18,9 @@ from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
 from tradingagents.dataflows.crypto_relative_models import RelativePriceContext
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
-from tradingagents.report_decision import decision_summary, observed_sources
+from tradingagents.report_appendix import APPENDIX_FOLDERS, reference_appendix
+from tradingagents.report_composition import REVIEW_LABEL, structured_parts
+from tradingagents.report_decision import observed_sources
 from tradingagents.spot_plan import benchmark_context, render_spot_plan
 
 
@@ -115,23 +116,9 @@ _SECTIONS = (
 )
 
 
-def _report_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
-    """The sections with something to say: (heading, folder, [(agent, file, text)])."""
-    summary = decision_summary(final_state)
-    parts = (
-        [("Decision Summary", "0_summary", [("Deterministic Decision", "decision.md", summary)])]
-        if summary
-        else []
-    )
-    patterns = validate_patterns(final_state)
-    if patterns is not None:
-        parts.append(
-            (
-                "Classic Pattern Evidence",
-                "6_patterns",
-                [("Certified Observations", "patterns.md", render_patterns(patterns.summary()))],
-            )
-        )
+def _section_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
+    """Individual agent artifacts, outside the consolidated crypto boundary."""
+    parts = []
     for heading, folder, agents in _SECTIONS:
         written = []
         for agent, filename, path in agents:
@@ -149,22 +136,21 @@ def _report_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, str
         if written:
             parts.append((heading, folder, written))
     if final_state.get("asset_type") == "crypto":
-        review_label = (
-            "- Authority: non-authoritative\n"
-            "- Execution: non-executable\n"
-            "- Purpose: for review only\n"
-            "- Actionable surface: Decision Summary only\n\n"
-        )
         parts = [
             (
                 heading,
                 folder,
-                [(agent, filename, review_label + text) for agent, filename, text in written]
-                if folder != "0_summary"
-                else written,
+                [(agent, filename, REVIEW_LABEL + text) for agent, filename, text in written],
             )
             for heading, folder, written in parts
         ]
+    return parts
+
+
+def _report_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
+    parts = structured_parts(final_state)
+    if final_state.get("asset_type") != "crypto":
+        parts.extend(_section_parts(final_state))
     return parts
 
 
@@ -181,6 +167,9 @@ def write_report_tree(
     """
     save_path = Path(save_path)
     parts = _report_parts(final_state)
+    artifacts = parts + (
+        _section_parts(final_state) if final_state.get("asset_type") == "crypto" else []
+    )
     save_path.mkdir(parents=True, exist_ok=True)
     for key, filename, model in (
         ("crypto_market_data", "crypto_spot.json", SpotPriceContext),
@@ -203,10 +192,17 @@ def write_report_tree(
         else:
             evidence_path.unlink(missing_ok=True)
     sections = []
-    for heading, folder, written in parts:
+    consolidated_parts = []
+    for heading, folder, written in artifacts:
+        appendix = final_state.get("asset_type") == "crypto" and folder in APPENDIX_FOLDERS
         (save_path / folder).mkdir(exist_ok=True)
         for _agent, filename, text in written:
-            (save_path / folder / filename).write_text(text, encoding="utf-8")
+            (save_path / folder / filename).write_text(
+                reference_appendix(text) if appendix else text, encoding="utf-8"
+            )
+        if appendix:
+            continue
+        consolidated_parts.append((heading, folder, written))
         content = "\n\n".join(f"### {agent}\n{text}" for agent, _filename, text in written)
         sections.append(f"## {heading}\n\n{content}")
 
@@ -217,7 +213,7 @@ def write_report_tree(
         from tradingagents.report_html import render_report
 
         (save_path / "complete_report.html").write_text(
-            render_report(ticker, final_state, settings, parts), encoding="utf-8"
+            render_report(ticker, final_state, settings, consolidated_parts), encoding="utf-8"
         )
     else:
         (save_path / "complete_report.html").unlink(missing_ok=True)
@@ -226,7 +222,7 @@ def write_report_tree(
     # since callers may keep notes or other artifacts alongside the reports.
     current_files = {
         (folder, filename)
-        for _heading, folder, written in parts
+        for _heading, folder, written in artifacts
         for _agent, filename, _text in written
     }
     for _heading, folder, agents in _SECTIONS:
@@ -237,4 +233,6 @@ def write_report_tree(
         (save_path / "0_summary" / "decision.md").unlink(missing_ok=True)
     if not any(folder == "6_patterns" for _heading, folder, _written in parts):
         (save_path / "6_patterns" / "patterns.md").unlink(missing_ok=True)
+    if not any(folder == "7_spot" for _heading, folder, _written in parts):
+        (save_path / "7_spot" / "spot.md").unlink(missing_ok=True)
     return save_path / "complete_report.md"

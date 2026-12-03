@@ -5,7 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from markdown_it import MarkdownIt
 
 from tradingagents.crypto_report import project_crypto_prose
 from tradingagents.reporting import write_report_tree
@@ -66,14 +65,8 @@ def test_crypto_projection_keeps_both_rounds_and_counterevidence(
     assert projected.endswith(expected)
     markdown = (tmp_path / "complete_report.md").read_text(encoding="utf-8")
     page = (tmp_path / "complete_report.html").read_text(encoding="utf-8")
-    assert expected in markdown
-    rendered = MarkdownIt("commonmark", {"html": False}).enable("table").render(projected)
-    assert (
-        rendered.replace("<table>", '<div class="table"><table>').replace(
-            "</table>", "</table></div>"
-        )
-        in page
-    )
+    assert "Round one claim." not in markdown + page
+    assert "Round two counterevidence" not in markdown + page
     assert "FINAL TRANSACTION PROPOSAL:" not in markdown + page
     assert state == original
 
@@ -327,11 +320,13 @@ def test_public_crypto_guardrail_shared_by_markdown_html_and_agent_files(tmp_pat
         "1_analysts/market.md",
         "1_analysts/news.md",
         "4_risk/neutral.md",
-        "complete_report.md",
-        "complete_report.html",
     ):
         public = (tmp_path / filename).read_text(encoding="utf-8")
         assert fact in public
         assert plan not in public
         assert "Non-authoritative trading recommendation withheld." in public
+    for filename in ("complete_report.md", "complete_report.html"):
+        public = (tmp_path / filename).read_text(encoding="utf-8")
+        assert fact not in public
+        assert plan not in public
     assert state == original
