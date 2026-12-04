@@ -6,6 +6,7 @@ from tradingagents.dataflows.crypto_models import SourceFailure
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.report_decision import decision_summary
 from tradingagents.report_futures_outlook import render_outlook, validated_outlook
+from tradingagents.report_language import ReportLanguage, label, localized_labels
 
 ReportParts = list[tuple[str, str, list[tuple[str, str, str]]]]
 
@@ -17,37 +18,77 @@ REVIEW_LABEL = (
 )
 
 
-def structured_parts(state: dict) -> ReportParts:
+def structured_parts(state: dict, language: ReportLanguage = "en") -> ReportParts:
     """Watch details and relative baseline already belong to Decision Summary.
 
     Context/derivatives renderers expose arbitrary strings and unbounded
     collections. Keep those families in exact sidecars until safe renderers exist.
     """
     parts: ReportParts = []
-    summary = decision_summary(state)
+    summary = decision_summary(state, language)
     if summary:
         parts.append(
-            ("Decision Summary", "0_summary", [("Deterministic Decision", "decision.md", summary)])
+            (
+                label(language, "Decision Summary", "Tóm tắt quyết định (Decision Summary)"),
+                "0_summary",
+                [
+                    (
+                        label(language, "Deterministic Decision", "Quyết định theo quy tắc"),
+                        "decision.md",
+                        summary,
+                    )
+                ],
+            )
         )
     outlook = validated_outlook(state)
     if outlook is not None:
         parts.append(
             (
-                "Futures Reference Outlook",
+                label(
+                    language,
+                    "Futures Reference Outlook",
+                    "Triển vọng Futures tham khảo (Futures Outlook)",
+                ),
                 "8_futures_outlook",
-                [("Reference Outlook", "outlook.md", render_outlook(outlook))],
+                [
+                    (
+                        label(language, "Reference Outlook", "Triển vọng tham khảo"),
+                        "outlook.md",
+                        render_outlook(outlook, language),
+                    )
+                ],
+            )
+        )
+    elif language == "vi":
+        parts.append(
+            (
+                "Triển vọng Futures tham khảo (Futures Outlook)",
+                "8_futures_outlook",
+                [
+                    (
+                        "Triển vọng tham khảo",
+                        "outlook.md",
+                        "- Thẩm quyền: reference-only; non-executable.\n- Trạng thái: unavailable\n- Lý do / bằng chứng ngược chiều / lần xem xét tiếp theo: chưa có dữ liệu (unavailable).",
+                    )
+                ],
             )
         )
     patterns = validate_patterns(state)
     if patterns is not None:
-        text = render_patterns(patterns.summary())
+        text = render_patterns(patterns.summary(), language)
         if state.get("asset_type") == "crypto":
-            text = REVIEW_LABEL + text
+            text = localized_labels(REVIEW_LABEL, language) + text
         parts.append(
             (
-                "Classic Pattern Evidence",
+                label(language, "Classic Pattern Evidence", "Bằng chứng mẫu hình cổ điển"),
                 "6_patterns",
-                [("Certified Observations", "patterns.md", text)],
+                [
+                    (
+                        label(language, "Certified Observations", "Quan sát đã kiểm chứng"),
+                        "patterns.md",
+                        text,
+                    )
+                ],
             )
         )
     if state.get("asset_type") == "crypto" and state.get("crypto_market_data"):
@@ -62,13 +103,15 @@ def structured_parts(state: dict) -> ReportParts:
         )
         parts.append(
             (
-                "Spot Price Evidence",
+                label(language, "Spot Price Evidence", "Bằng chứng giá Spot"),
                 "7_spot",
                 [
                     (
-                        "Finality and Provenance",
+                        label(language, "Finality and Provenance", "Nến đóng và nguồn dữ liệu"),
                         "spot.md",
-                        REVIEW_LABEL + render_public_evidence(projection),
+                        localized_labels(
+                            REVIEW_LABEL + render_public_evidence(projection), language
+                        ),
                     )
                 ],
             )

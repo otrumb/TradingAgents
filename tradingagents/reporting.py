@@ -10,7 +10,6 @@ import json
 from datetime import datetime
 from pathlib import Path
 
-from tradingagents.agents.rating import run_rating
 from tradingagents.crypto_report import project_crypto_prose, without_json_dumps
 from tradingagents.dataflows.crypto_derivatives_models import DerivativesHistory
 from tradingagents.dataflows.crypto_models import CryptoContext
@@ -21,8 +20,13 @@ from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnap
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 from tradingagents.report_appendix import APPENDIX_FOLDERS, reference_appendix
 from tradingagents.report_composition import REVIEW_LABEL, structured_parts
-from tradingagents.report_decision import observed_sources
-from tradingagents.spot_plan import benchmark_context, render_spot_plan
+from tradingagents.report_header import markdown_header
+from tradingagents.report_language import (
+    ReportLanguage,
+    resolve_report_language,
+)
+from tradingagents.report_research import compose_research, current_appendix_documents
+from tradingagents.spot_plan import render_spot_plan
 
 
 def analyst_names(keys) -> list[str]:
@@ -30,43 +34,17 @@ def analyst_names(keys) -> list[str]:
     return ["sentiment" if key == "social" else key for key in keys or []]
 
 
-def _header(ticker: str, final_state: dict, settings: dict | None) -> str:
+def _header(
+    ticker: str, final_state: dict, settings: dict | None, language: ReportLanguage = "en"
+) -> str:
     """The report's title and what produced it: analysis date, version, models, analysts, vendors."""
-    lines = [f"# Trading Analysis Report: {ticker}", ""]
-    if final_state.get("trade_date"):
-        lines.append(f"- Analysis date: {final_state['trade_date']}")
-    if final_state.get("final_trade_decision"):
-        lines.append(f"- Rating: {run_rating(final_state)}")
-    lines.append(f"- Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-    if settings:
-        s = settings.get
-        deep_provider = s("deep_think_provider") or s("llm_provider", "?")
-        quick_provider = s("quick_think_provider") or s("llm_provider", "?")
-        if deep_provider == quick_provider:
-            models = f"{deep_provider}, deep {s('deep_think_llm', '?')}, quick {s('quick_think_llm', '?')}"
-        else:  # each tier on its own provider (#1440)
-            models = (
-                f"deep {deep_provider} {s('deep_think_llm', '?')}, "
-                f"quick {quick_provider} {s('quick_think_llm', '?')}"
-            )
-        lines.append(f"- TradingAgents {s('version', '?')}: {models}")
-        lines.append(
-            f"- Analysts: {', '.join(analyst_names(s('analysts')))}; "
-            f"research debate rounds {s('max_debate_rounds', '?')}, "
-            f"risk debate rounds {s('max_risk_discuss_rounds', '?')}"
-        )
-        vendors = {**(s("data_vendors") or {}), **(s("tool_vendors") or {})}
-        if vendors:
-            lines.append("- Data vendors: " + ", ".join(f"{k} {v}" for k, v in vendors.items()))
-    if final_state.get("memory_note"):
-        lines.append(f"- Memory log: {final_state['memory_note']}")
-    benchmark = benchmark_context(ticker, settings)
-    if benchmark:
-        lines.append(f"- {benchmark}")
-    observed = observed_sources(final_state)
-    if observed:
-        lines.append(f"- Observed evidence: {observed}")
-    return "\n".join(lines) + "\n\n"
+    return markdown_header(
+        ticker,
+        final_state,
+        settings,
+        language=language,
+        generated=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    )
 
 
 # The report's sections in order: (heading, folder, [(agent, file, state path)]).
@@ -148,8 +126,10 @@ def _section_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, st
     return parts
 
 
-def _report_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
-    parts = structured_parts(final_state)
+def _report_parts(
+    final_state: dict, language: ReportLanguage = "en"
+) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
+    parts = structured_parts(final_state, language)
     if final_state.get("asset_type") != "crypto":
         parts.extend(_section_parts(final_state))
     return parts
@@ -167,7 +147,10 @@ def write_report_tree(
     absent from this run and disabled HTML. Other files and directories are kept.
     """
     save_path = Path(save_path)
-    parts = _report_parts(final_state)
+    language = resolve_report_language(
+        final_state.get("asset_type"), (settings or {}).get("output_language")
+    )
+    parts = _report_parts(final_state, language)
     artifacts = parts + (
         _section_parts(final_state) if final_state.get("asset_type") == "crypto" else []
     )
@@ -202,7 +185,9 @@ def write_report_tree(
         (save_path / folder).mkdir(exist_ok=True)
         for _agent, filename, text in written:
             (save_path / folder / filename).write_text(
-                reference_appendix(text) if appendix else text, encoding="utf-8"
+                reference_appendix(text) if appendix else text,
+                encoding="utf-8",
+                newline="" if appendix else None,
             )
         if appendix:
             continue
@@ -211,16 +196,35 @@ def write_report_tree(
         sections.append(f"## {heading}\n\n{content}")
 
     (save_path / "complete_report.md").write_text(
-        _header(ticker, final_state, settings) + "\n\n".join(sections), encoding="utf-8"
+        _header(ticker, final_state, settings, language) + "\n\n".join(sections), encoding="utf-8"
     )
     if html:
         from tradingagents.report_html import render_report
 
         (save_path / "complete_report.html").write_text(
-            render_report(ticker, final_state, settings, consolidated_parts), encoding="utf-8"
+            render_report(ticker, final_state, settings, consolidated_parts, language=language),
+            encoding="utf-8",
         )
     else:
         (save_path / "complete_report.html").unlink(missing_ok=True)
+
+    research = (
+        compose_research(current_appendix_documents(artifacts))
+        if final_state.get("asset_type") == "crypto"
+        else None
+    )
+    if research is not None:
+        (save_path / "full_research.md").write_text(research.markdown, encoding="utf-8", newline="")
+    else:
+        (save_path / "full_research.md").unlink(missing_ok=True)
+    if research is not None and html:
+        from tradingagents.report_html import render_research
+
+        (save_path / "full_research.html").write_text(
+            render_research(research, language), encoding="utf-8"
+        )
+    else:
+        (save_path / "full_research.html").unlink(missing_ok=True)
 
     # Reconcile only the filenames owned by this writer; never clear the tree,
     # since callers may keep notes or other artifacts alongside the reports.

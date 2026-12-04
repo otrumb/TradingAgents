@@ -1,0 +1,143 @@
+from copy import deepcopy
+from html import unescape
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+
+from tests.test_report_futures_outlook import state_for_outlook
+from tradingagents.reporting import write_report_tree
+
+
+class Page(HTMLParser):
+    def __init__(self, html: str) -> None:
+        super().__init__()
+        self.tags: list[tuple[str, dict[str, str | None]]] = []
+        self.text: list[str] = []
+        self.feed(html)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.tags.append((tag, dict(attrs)))
+
+    def handle_data(self, data: str) -> None:
+        self.text.append(data)
+
+
+@pytest.mark.parametrize(
+    ("asset", "language", "expected"),
+    [
+        ("crypto", "Vietnamese", "vi"),
+        ("crypto", " vietnamese ", "vi"),
+        ("crypto", "English", "en"),
+        ("crypto", None, "en"),
+        ("crypto", "vi", "en"),
+        ("stock", "Vietnamese", "en"),
+        (None, "Vietnamese", "en"),
+    ],
+)
+def test_writer_routes_locale_only_from_asset_and_settings(
+    tmp_path: Path, asset: str | None, language: str | None, expected: str
+) -> None:
+    state = {
+        "asset_type": asset,
+        "company_of_interest": "BTC-USD",
+        "output_language": "Vietnamese",
+        "market_report": "Source text",
+    }
+    before = deepcopy(state)
+    write_report_tree(state, "BTC-USD", tmp_path, settings={"output_language": language})
+    page = Page((tmp_path / "complete_report.html").read_text(encoding="utf-8"))
+    assert ("html", {"lang": expected}) in page.tags
+    assert state == before
+
+
+def test_vietnamese_typed_fields_match_html_and_preserve_sidecar(tmp_path: Path) -> None:
+    state = state_for_outlook()
+    state.update(final_rating="Sell", final_trade_decision="unsafe free rationale")
+    before = deepcopy(state)
+    write_report_tree(state, "BTC-USD", tmp_path, settings={"output_language": "Vietnamese"})
+    markdown = (tmp_path / "complete_report.md").read_text(encoding="utf-8")
+    page = Page((tmp_path / "complete_report.html").read_text(encoding="utf-8"))
+    visible = "".join(page.text)
+    for folder, filename in (("0_summary", "decision.md"), ("8_futures_outlook", "outlook.md")):
+        for line in (tmp_path / folder / filename).read_text(encoding="utf-8").splitlines():
+            assert unescape(line.lstrip(" #-")) in visible
+    assert "Sell" in markdown and "wait" in markdown and "short_leaning" in markdown
+    assert "unsafe free rationale" not in markdown + visible
+    assert state == before
+    import json
+
+    assert json.loads(
+        (tmp_path / "evidence/crypto_futures_outlook.json").read_text()
+    ) == json.loads(state["crypto_futures_outlook_data"])
+
+
+def test_research_contains_current_appendices_exactly_in_order_and_inert_html(
+    tmp_path: Path,
+) -> None:
+    hostile = '<script>alert(1)</script>\n<img src="https://evil.test/x" onerror="alert(2)">\n![x](https://evil.test/y)\n[x](javascript:alert(3))'
+    state = {
+        "asset_type": "crypto",
+        "company_of_interest": "BTC-USD",
+        "market_report": "MARKET\n" + hostile,
+        "news_report": "NEWS ORIGINAL",
+        "investment_debate_state": {"bull_history": "BULL ORIGINAL"},
+    }
+    write_report_tree(state, "BTC-USD", tmp_path, settings={"output_language": "Vietnamese"})
+    research = (tmp_path / "full_research.md").read_bytes()
+    offset = 0
+    for source in ("1_analysts/market.md", "1_analysts/news.md", "2_research/bull.md"):
+        text = (tmp_path / source).read_bytes()
+        index = research.index(text, offset)
+        offset = index + len(text)
+    page = Page((tmp_path / "full_research.html").read_text(encoding="utf-8"))
+    assert ("html", {"lang": "vi"}) in page.tags
+    assert not {"script", "img", "iframe", "object", "embed"} & {tag for tag, _ in page.tags}
+    assert not any(
+        str(value).lower().startswith("javascript:")
+        for _, attrs in page.tags
+        for value in attrs.values()
+    )
+    assert any(
+        tag == "meta" and attrs.get("http-equiv") == "Content-Security-Policy"
+        for tag, attrs in page.tags
+    )
+    headings = [tag for tag, _attrs in page.tags if tag in {"h1", "h2", "h3", "h4"}]
+    assert headings.count("h1") == 1
+    assert "h2" in headings and "h3" in headings
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [{"asset_type": "crypto"}, {"asset_type": "stock", "market_report": "Stock original"}],
+)
+def test_research_stale_artifacts_removed_for_empty_crypto_and_stock(
+    tmp_path: Path, replacement: dict[str, str]
+) -> None:
+    write_report_tree(
+        {"asset_type": "crypto", "company_of_interest": "BTC-USD", "market_report": "Old research"},
+        "BTC-USD",
+        tmp_path,
+    )
+    write_report_tree(
+        {**replacement, "company_of_interest": "BTC-USD"},
+        "BTC-USD",
+        tmp_path,
+        settings={"output_language": "Vietnamese"},
+    )
+    assert not (tmp_path / "full_research.md").exists()
+    assert not (tmp_path / "full_research.html").exists()
+    if replacement["asset_type"] == "stock":
+        assert (tmp_path / "1_analysts/market.md").read_text() == "Stock original"
+
+
+def test_disabling_html_preserves_research_markdown_only(tmp_path: Path) -> None:
+    state = {
+        "asset_type": "crypto",
+        "company_of_interest": "BTC-USD",
+        "market_report": "Original research",
+    }
+    write_report_tree(state, "BTC-USD", tmp_path)
+    write_report_tree(state, "BTC-USD", tmp_path, html=False)
+    assert (tmp_path / "full_research.md").exists()
+    assert not (tmp_path / "full_research.html").exists()
