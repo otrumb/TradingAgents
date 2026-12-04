@@ -1,4 +1,4 @@
-from typing import Annotated
+from typing import Annotated, NotRequired
 
 from langgraph.graph import MessagesState
 from typing_extensions import TypedDict
@@ -49,6 +49,9 @@ class AgentState(MessagesState):
     spot_action_data: Annotated[str, "Serialized deterministic action from final market rating"]
     crypto_futures_watch_evidence: Annotated[str, "Canonical read-only futures watch snapshot"]
     crypto_futures_watch_data: Annotated[str, "Deterministic 1d/4h/1h futures watch decision"]
+    crypto_futures_outlook_data: NotRequired[
+        Annotated[str, "Typed reference outlook JSON including provenance; never Spot policy"]
+    ]
     crypto_pattern_evidence: Annotated[str, "Canonical descriptive CryptoPatternEvidence JSON"]
     crypto_pattern_report: Annotated[str, "Compact descriptive CryptoPatternSummary JSON"]
     crypto_relative_evidence: Annotated[str, "Validated ETHBTC run-start RelativePriceContext JSON"]

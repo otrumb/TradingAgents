@@ -75,6 +75,7 @@ class Propagator:
             "crypto_futures_watch_data": "",
             "crypto_pattern_evidence": "",
             "crypto_pattern_report": "",
+            **({"crypto_futures_outlook_data": ""} if asset_type == "crypto" else {}),
         }
 
     def get_graph_args(self, callbacks: list | None = None) -> dict[str, Any]:
