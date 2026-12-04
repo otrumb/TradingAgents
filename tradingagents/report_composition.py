@@ -5,6 +5,7 @@ from tradingagents.crypto_report import render_public_evidence
 from tradingagents.dataflows.crypto_models import SourceFailure
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.report_decision import decision_summary
+from tradingagents.report_futures_outlook import render_outlook, validated_outlook
 
 ReportParts = list[tuple[str, str, list[tuple[str, str, str]]]]
 
@@ -27,6 +28,15 @@ def structured_parts(state: dict) -> ReportParts:
     if summary:
         parts.append(
             ("Decision Summary", "0_summary", [("Deterministic Decision", "decision.md", summary)])
+        )
+    outlook = validated_outlook(state)
+    if outlook is not None:
+        parts.append(
+            (
+                "Futures Reference Outlook",
+                "8_futures_outlook",
+                [("Reference Outlook", "outlook.md", render_outlook(outlook))],
+            )
         )
     patterns = validate_patterns(state)
     if patterns is not None:

@@ -18,6 +18,7 @@ from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
 from tradingagents.dataflows.crypto_relative_models import RelativePriceContext
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
+from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 from tradingagents.report_appendix import APPENDIX_FOLDERS, reference_appendix
 from tradingagents.report_composition import REVIEW_LABEL, structured_parts
 from tradingagents.report_decision import observed_sources
@@ -179,9 +180,12 @@ def write_report_tree(
         ("crypto_futures_watch_data", "crypto_futures_watch_decision.json", WatchDecision),
         ("crypto_pattern_evidence", "crypto_patterns.json", CryptoPatternEvidence),
         ("crypto_relative_evidence", "crypto_ethbtc_relative.json", RelativePriceContext),
+        ("crypto_futures_outlook_data", "crypto_futures_outlook.json", FuturesReferenceOutlook),
     ):
         evidence_path = save_path / "evidence" / filename
         raw = final_state.get(key)
+        if key == "crypto_futures_outlook_data" and final_state.get("asset_type") != "crypto":
+            raw = None
         if raw:
             evidence = model.model_validate_json(raw)
             evidence_path.parent.mkdir(exist_ok=True)
@@ -235,4 +239,6 @@ def write_report_tree(
         (save_path / "6_patterns" / "patterns.md").unlink(missing_ok=True)
     if not any(folder == "7_spot" for _heading, folder, _written in parts):
         (save_path / "7_spot" / "spot.md").unlink(missing_ok=True)
+    if not any(folder == "8_futures_outlook" for _heading, folder, _written in parts):
+        (save_path / "8_futures_outlook" / "outlook.md").unlink(missing_ok=True)
     return save_path / "complete_report.md"
