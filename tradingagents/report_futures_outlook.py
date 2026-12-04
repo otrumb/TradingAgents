@@ -9,6 +9,7 @@ from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_watch_models import WatchCondition, WatchDecision, WatchSnapshot
 from tradingagents.dataflows.futures_outlook_models import (
     FuturesReferenceOutlook,
+    ReviewPoint,
     prepare_outlook_input,
     validate_outlook,
 )
@@ -151,16 +152,25 @@ def _vietnamese_outlook(outlook: FuturesReferenceOutlook) -> str:
         "- Dữ liệu còn thiếu: "
         + (", ".join(_text(x) for x in outlook.missing_evidence[:MAX_CONDITIONS]) or "không có")
     )
-    review = {
-        "next_1h_close": "nến 1h đóng kế tiếp",
-        "next_4h_close": "nến 4h đóng kế tiếp",
-        "next_1d_close": "nến 1d đóng kế tiếp",
-        "evidence_refresh": "cập nhật bằng chứng",
-        "unavailable": "chưa có dữ liệu",
-    }
-    lines.append(
-        f"- Lần xem xét tiếp theo: {review[outlook.review_point]} ({outlook.review_point})"
-    )
+    lines.append(f"- Lần xem xét tiếp theo: {vietnamese_review_point(outlook.review_point)}")
     if outlook.unavailable_reason is not None:
         lines.append(f"- Lý do chưa có dữ liệu: {outlook.unavailable_reason}")
     return "\n".join(lines)
+
+
+def vietnamese_review_point(review: ReviewPoint) -> str:
+    """Localize every typed review variant while retaining its canonical value."""
+    match review:
+        case "next_1h_close":
+            text = "nến 1h đóng kế tiếp"
+        case "next_4h_close":
+            text = "nến 4h đóng kế tiếp"
+        case "next_1d_close":
+            text = "nến 1d đóng kế tiếp"
+        case "evidence_refresh":
+            text = "cập nhật bằng chứng"
+        case "unavailable":
+            text = "chưa có dữ liệu"
+        case unreachable:
+            assert_never(unreachable)
+    return f"{text} ({review})"

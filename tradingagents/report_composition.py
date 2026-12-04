@@ -25,7 +25,8 @@ def structured_parts(state: dict, language: ReportLanguage = "en") -> ReportPart
     collections. Keep those families in exact sidecars until safe renderers exist.
     """
     parts: ReportParts = []
-    summary = decision_summary(state, language)
+    outlook = validated_outlook(state)
+    summary = decision_summary(state, language, outlook=outlook)
     if summary:
         parts.append(
             (
@@ -40,7 +41,6 @@ def structured_parts(state: dict, language: ReportLanguage = "en") -> ReportPart
                 ],
             )
         )
-    outlook = validated_outlook(state)
     if outlook is not None:
         parts.append(
             (

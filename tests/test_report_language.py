@@ -1,3 +1,5 @@
+import json
+import re
 from copy import deepcopy
 from html import unescape
 from html.parser import HTMLParser
@@ -6,6 +8,12 @@ from pathlib import Path
 import pytest
 
 from tests.test_report_futures_outlook import state_for_outlook
+from tradingagents.dataflows.crypto_watch_models import WatchDecision
+from tradingagents.dataflows.futures_outlook_models import (
+    FuturesReferenceOutlook,
+    unavailable_outlook,
+)
+from tradingagents.report_decision import decision_summary
 from tradingagents.reporting import write_report_tree
 
 
@@ -48,6 +56,23 @@ def test_writer_routes_locale_only_from_asset_and_settings(
     write_report_tree(state, "BTC-USD", tmp_path, settings={"output_language": language})
     page = Page((tmp_path / "complete_report.html").read_text(encoding="utf-8"))
     assert ("html", {"lang": expected}) in page.tags
+    assert state == before
+
+
+def test_direct_summary_without_watch_has_no_observation_or_scenario_schedule() -> None:
+    state = {"asset_type": "crypto", "company_of_interest": "BTC-USD"}
+    before = deepcopy(state)
+
+    summary = decision_summary(state, "vi")
+
+    fields = dict(
+        line[2:].split(": ", 1)
+        for line in summary.splitlines()
+        if line.startswith("- ") and ": " in line
+    )
+    for name in ("Nhịp quan sát", "Lần xem xét kịch bản"):
+        assert re.findall(r"\((\w+)\)", fields[name]) == ["unavailable"]
+    assert decision_summary(state) == ""
     assert state == before
 
 
@@ -141,3 +166,95 @@ def test_disabling_html_preserves_research_markdown_only(tmp_path: Path) -> None
     write_report_tree(state, "BTC-USD", tmp_path, html=False)
     assert (tmp_path / "full_research.md").exists()
     assert not (tmp_path / "full_research.html").exists()
+
+
+@pytest.mark.parametrize(
+    "review_point",
+    ["next_1h_close", "next_4h_close", "next_1d_close", "evidence_refresh", "unavailable", None],
+)
+def test_summary_separates_watch_cadence_from_scenario_review(
+    tmp_path: Path, review_point: str | None
+) -> None:
+    state = state_for_outlook()
+    if review_point is None:
+        del state["crypto_futures_outlook_data"]
+    elif review_point == "unavailable":
+        watch = WatchDecision.model_validate_json(state["crypto_futures_watch_data"])
+        state["crypto_futures_outlook_data"] = unavailable_outlook(
+            watch, "generation_failed"
+        ).model_dump_json()
+    else:
+        raw = json.loads(state["crypto_futures_outlook_data"])
+        raw["review_point"] = review_point
+        state["crypto_futures_outlook_data"] = json.dumps(raw)
+    before = deepcopy(state)
+
+    write_report_tree(state, "BTC-USD", tmp_path, settings={"output_language": "Vietnamese"})
+
+    summary = (tmp_path / "0_summary/decision.md").read_text(encoding="utf-8")
+    futures = summary.split("#### Theo dõi Futures", 1)[1]
+    fields = dict(
+        line[2:].split(": ", 1)
+        for line in futures.splitlines()
+        if line.startswith("- ") and ": " in line
+    )
+    assert re.findall(r"\((next_\w+|evidence_refresh|unavailable)\)", fields["Nhịp quan sát"]) == [
+        "next_1h_close"
+    ]
+    assert re.findall(
+        r"\((next_\w+|evidence_refresh|unavailable)\)", fields["Lần xem xét kịch bản"]
+    ) == [review_point or "unavailable"]
+    assert state == before
+    if review_point is not None:
+        assert json.loads((tmp_path / "evidence/crypto_futures_outlook.json").read_text()) == (
+            json.loads(state["crypto_futures_outlook_data"])
+        )
+
+
+@pytest.mark.parametrize("has_outlook", [True, False])
+def test_summary_counterevidence_uses_only_deduplicated_typed_scenario_citations(
+    tmp_path: Path, has_outlook: bool
+) -> None:
+    state = state_for_outlook()
+    outlook = FuturesReferenceOutlook.model_validate_json(state["crypto_futures_outlook_data"])
+    assert outlook.counter_scenario is not None
+    counter = outlook.counter_scenario.conditions
+    weakening = outlook.weakening_invalidation
+    raw = json.loads(state["crypto_futures_outlook_data"])
+    raw["weakening_invalidation"] = [
+        c.model_dump(mode="json") for c in counter + weakening + counter
+    ]
+    state["crypto_futures_outlook_data"] = json.dumps(raw)
+    if not has_outlook:
+        del state["crypto_futures_outlook_data"]
+    before = deepcopy(state)
+
+    write_report_tree(state, "BTC-USD", tmp_path, settings={"output_language": "Vietnamese"})
+
+    summary = (tmp_path / "0_summary/decision.md").read_text(encoding="utf-8")
+    futures = summary.split("#### Theo dõi Futures", 1)[1]
+    counter_text = futures.split("- Bằng chứng ngược chiều:", 1)[1].split("\n- ", 1)[0]
+    citations = re.findall(
+        r"Điều kiện bằng chứng: (\S+) (.*?); observed (.*?); comparison (.*?); "
+        r"threshold (.*?); met (.*?); closed (.*?)\.$",
+        unescape(counter_text),
+        re.MULTILINE,
+    )
+    expected = (
+        [
+            (
+                c.interval,
+                c.name,
+                str(c.observed),
+                c.comparison,
+                str(c.threshold),
+                str(c.met).lower(),
+                c.as_of.isoformat(),
+            )
+            for c in counter + weakening
+        ]
+        if has_outlook
+        else []
+    )
+    assert citations == expected
+    assert state == before
