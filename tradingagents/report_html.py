@@ -13,14 +13,14 @@ from importlib.resources import files
 from markdown_it import MarkdownIt
 
 from tradingagents.agents.rating import run_rating
-from tradingagents.reporting import analyst_names
-
-# Ratings by direction, so the page can show which way the call leans.
-_TONE = {"Buy": "up", "Overweight": "up", "Hold": "level", "Underweight": "down", "Sell": "down"}
+from tradingagents.report_language import ReportLanguage
+from tradingagents.report_research import ResearchDocument
 
 # The Tauric Research logo as published (tauric.ai/brand/tauric-logo.svg), drawn
 # in the page so it loads nothing.
-_LOGO = files("tradingagents").joinpath("assets/tauric-logo.svg").read_text(encoding="utf-8").strip()
+_LOGO = (
+    files("tradingagents").joinpath("assets/tauric-logo.svg").read_text(encoding="utf-8").strip()
+)
 _COMPANY = "https://tauric.ai"
 _ORG = "https://github.com/TauricResearch"
 _PROJECT = f"{_ORG}/TradingAgents"
@@ -167,6 +167,8 @@ tbody tr:last-child td { border-bottom: 0; }
   .run { grid-template-columns: 1fr; gap: 0 0; }
   .run dd { margin-bottom: 0.45rem; }
   .run .group { white-space: normal; }
+  main ul, main ol { padding-left: 1.2rem; }
+  main ul ul, main ol ol, main ul ol, main ol ul { padding-left: 0.75rem; }
 }
 @media print {
   :root { --paper: #fff; --ink: #000; --muted: #444; --rule: #bbb; --accent: #000; --wash: #f2f2f2;
@@ -200,89 +202,26 @@ def _render_agent_text(md: MarkdownIt, text: str) -> str:
     return md.renderer.render(tokens, md.options, {})
 
 
-# What each data category serves, as a reader would name it.
-_CATEGORY = {
-    "core_stock_apis": "Prices", "technical_indicators": "Indicators", "fundamental_data": "Fundamentals",
-    "news_data": "News", "macro_data": "Macro", "prediction_markets": "Prediction markets",
-}
-
-
-def _fields(values) -> str:
-    return " ".join(f'<span class="field">{escape(str(v))}</span>' for v in values)
-
-
-def _chain(vendors: str) -> str:
-    """A vendor chain in the order it is tried: ``a,b`` reads a, then b."""
-    names = [v.strip() for v in str(vendors).split(",") if v.strip()]
-    return ' <span class="then">\u2192</span> '.join(_fields([n]) for n in names)
-
-
-def _group(name: str, values_html: str) -> str:
-    return f'<span class="group"><span class="name">{escape(name)}</span>{values_html}</span>'
-
-
-def _run_details(final_state: dict, settings: dict | None) -> list[tuple[str, str]]:
-    """The run details as (label, value HTML); every value from the run is escaped."""
-    details = [("Generated", escape(datetime.now().strftime("%Y-%m-%d %H:%M")))]
-    if settings:
-        s = settings.get
-        for tier in ("deep", "quick"):
-            provider = s(f"{tier}_think_provider") or s("llm_provider", "?")
-            details.append((f"{tier.capitalize()} model", _fields([provider, s(f"{tier}_think_llm", "?")])))
-        details.append(("Analysts", _fields(analyst_names(s("analysts")))))
-        details.append(("Debate rounds", " ".join((
-            _group("research", _fields([s("max_debate_rounds", "?")])),
-            _group("risk", _fields([s("max_risk_discuss_rounds", "?")])),
-        ))))
-        vendors = {**(s("data_vendors") or {}), **(s("tool_vendors") or {})}
-        if vendors:
-            details.append(("Data vendors", " ".join(
-                _group(_CATEGORY.get(k, k), _chain(v)) for k, v in vendors.items()
-            )))
-        details.append(("Version", escape(f"TradingAgents {s('version', '?')}")))
-    if final_state.get("memory_note"):
-        details.append(("Memory log", escape(final_state["memory_note"])))
-    from tradingagents.report_decision import observed_sources
-
-    observed = observed_sources(final_state)
-    if observed:
-        details.append(("Observed evidence", escape(observed)))
-    return details
-
-
-def render_report(ticker: str, final_state: dict, settings: dict | None, parts) -> str:
+def render_report(
+    ticker: str, final_state: dict, settings: dict | None, parts, *, language: ReportLanguage = "en"
+) -> str:
     """The report page: title and rating, what produced the run, contents, sections."""
-    md = _markdown()
+    from tradingagents.report_html_header import report_header
+    from tradingagents.report_html_sections import report_sections
+
     rating = run_rating(final_state) if final_state.get("final_trade_decision") else ""
-    tone = _TONE.get(rating, "review")
     date = final_state.get("trade_date", "")
-
-    title = f'<span class="ticker">{escape(ticker)}</span>'
-    if rating:
-        title += f' <span class="rating {tone}">{escape(rating)}</span>'
-    details = "".join(
-        f'<div class="{"note" if label == "Memory log" else "detail"}">'
-        f"<dt>{escape(label)}</dt><dd>{value}</dd></div>"
-        for label, value in _run_details(final_state, settings)
+    header = report_header(
+        ticker,
+        final_state,
+        settings,
+        language=language,
+        generated=datetime.now().strftime("%Y-%m-%d %H:%M"),
     )
-
-    contents, body = [], []
-    for n, (heading, _folder, written) in enumerate(parts, 1):
-        agents = "".join(
-            f'<li><a href="#s{n}-{m}"><span class="bar"></span> <span class="label">{escape(agent)}</span></a></li>'
-            for m, (agent, _f, _t) in enumerate(written, 1)
-        )
-        numeral, _, name = heading.partition(". ")
-        contents.append(f'<li><a href="#s{n}"><span class="num">{escape(numeral)}</span> '
-                        f'<span class="label">{escape(name)}</span></a><ul>{agents}</ul></li>')
-        body.append(f'<section id="s{n}"><h2>{escape(heading)}</h2>')
-        for m, (agent, _filename, text) in enumerate(written, 1):
-            body.append(f'<h3 id="s{n}-{m}">{escape(agent)}</h3>\n{_render_agent_text(md, text)}')
-        body.append("</section>")
-
+    contents, body = report_sections(parts)
     page_title = " ".join(x for x in (ticker, date, rating) if x)
     return f"""<!doctype html>
-<html lang="en">
+<html lang="{language}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -294,13 +233,11 @@ def render_report(ticker: str, final_state: dict, settings: dict | None, parts) 
 <div class="page" id="top">
 <header class="masthead">
 <a class="logo" href="{_COMPANY}" rel="noopener" aria-label="Tauric Research">{_LOGO}</a>
-<h1>{title}</h1>
-<p class="date">{escape(f"Analysis of {date}" if date else "Analysis")}</p>
-<dl class="run">{details}</dl>
+{header}
 </header>
-<nav class="contents" aria-label="Sections"><ul>{"".join(contents)}</ul></nav>
+<nav class="contents" aria-label="Sections"><ul>{contents}</ul></nav>
 <main>
-{"".join(body)}
+{body}
 </main>
 <footer class="credit"><a href="{_PROJECT}" rel="noopener">TradingAgents</a> powered by <a class="brand" href="{_ORG}" rel="noopener">Tauric Research</a></footer>
 </div>
@@ -308,3 +245,39 @@ def render_report(ticker: str, final_state: dict, settings: dict | None, parts) 
 </body>
 </html>
 """
+
+
+def render_research(document: ResearchDocument, language: ReportLanguage = "en") -> str:
+    md = _markdown()
+    tokens = md.parse(document.markdown)
+    h1_count = 0
+    demote_h1 = False
+    for token in tokens:
+        if token.type not in ("heading_open", "heading_close") or token.tag != "h1":
+            continue
+        if token.type == "heading_open":
+            h1_count += 1
+            demote_h1 = h1_count > 1
+        if demote_h1:
+            token.tag = "h4"
+    body = md.renderer.render(tokens, md.options, {})
+    return f"""<!doctype html>
+<html lang="{language}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="authority" content="{document.authority}">
+<meta name="execution" content="{document.execution}">
+<title>Full Research Reference</title><style>{_CSS}
+.research-page > blockquote {{
+  color: var(--ink); background: var(--wash); border-left-color: var(--muted);
+  padding: 0.75rem 1rem; font: 600 1rem/1.55 var(--sans);
+}}
+.research-page > h2 {{ margin-top: 3.5rem; }}
+@media (max-width: 34rem) {{
+  .research-page > blockquote {{ font-size: 1rem; line-height: 1.55; }}
+  .research-page h2 {{ font-size: 1.25rem; }}
+  .research-page h3 {{ font-size: 1.05rem; }}
+  .research-page h4 {{ font-size: 1rem; color: var(--muted); }}
+}}
+</style></head>
+<body><div class="page"><main class="research-page">{body}</main></div></body></html>"""
