@@ -3,25 +3,29 @@
 from tradingagents.agents.rating import run_rating
 from tradingagents.crypto_pattern_report import pattern_sources, validate_patterns
 from tradingagents.dataflows.crypto_models import ContextContractError
-from tradingagents.dataflows.crypto_relative import calculate_relative_baseline
 from tradingagents.dataflows.crypto_relative_models import RelativeBaselineSignal
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.dataflows.crypto_watch_report import render_watch_details
+from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
 from tradingagents.relative_run import (
-    RelativeBias,
-    RelativeBiasProvenance,
     decimal_text,
     is_relative_run,
     relative_evidence,
 )
 from tradingagents.report_language import ReportLanguage
+from tradingagents.report_summary_facts import FuturesSummaryFacts, RelativeSummaryFacts
 from tradingagents.spot_decision import SpotAllocation, SpotDecision, derive_spot_action
 
 
-def decision_summary(state: dict, language: ReportLanguage = "en") -> str:
+def decision_summary(
+    state: dict,
+    language: ReportLanguage = "en",
+    *,
+    outlook: FuturesReferenceOutlook | None = None,
+) -> str:
     relative = relative_evidence(state)
     allocation = (
         SpotAllocation.model_validate_json(state["spot_allocation_data"])
@@ -63,48 +67,25 @@ def decision_summary(state: dict, language: ReportLanguage = "en") -> str:
         )
     ):
         raise ContextContractError(field="futures watch evidence/decision consistency")
+    relative_facts = (
+        RelativeSummaryFacts.from_evidence(state, relative) if is_relative_run(state) else None
+    )
     if language == "vi":
-        return _vietnamese_summary(state, action, watch)
+        summary = _vietnamese_summary(state, action, FuturesSummaryFacts(watch, outlook))
+        if relative_facts is not None:
+            summary += "\n" + "\n".join(
+                [
+                    f"- Absolute Bias: {run_rating(state)}",
+                    *_relative_lines(relative_facts, language),
+                ]
+            )
+        return summary
     if allocation is None and action is None and watch is None and not is_relative_run(state):
         return ""
     lines = [f"- Market Bias: {run_rating(state)}"]
-    if is_relative_run(state):
+    if relative_facts is not None:
         lines = [f"- Absolute Bias: {run_rating(state)}"]
-        lines.append(
-            f"- Relative 7-Day Bias: {RelativeBias(state.get('relative_bias_7d') or 'REVIEW').value}"
-        )
-        baseline = calculate_relative_baseline(relative) if relative is not None else None
-        if baseline is not None and baseline.signal != RelativeBaselineSignal.UNAVAILABLE:
-            assert baseline.ema20 is not None
-            assert baseline.ema50 is not None
-            assert baseline.momentum_7d is not None
-            lines.extend(
-                [
-                    f"- ETHBTC Close: {decimal_text(baseline.evidence.daily_candles[-1].close)}",
-                    f"- ETHBTC EMA20: {decimal_text(baseline.ema20)}",
-                    f"- ETHBTC EMA50: {decimal_text(baseline.ema50)}",
-                    f"- ETHBTC 7-Day Momentum (fraction): {decimal_text(baseline.momentum_7d)}",
-                ]
-            )
-        lines.append(
-            "- Deterministic Baseline: "
-            + (baseline.signal.value if baseline is not None else "UNAVAILABLE")
-        )
-        if baseline is not None and baseline.signal != RelativeBaselineSignal.UNAVAILABLE:
-            lines.append(
-                "- ETHBTC Baseline Rule: EMA20 > EMA50 and 7-day momentum > 0 gives "
-                "ETH_OUTPERFORM; EMA20 < EMA50 and momentum < 0 gives BTC_OUTPERFORM; "
-                "otherwise NEUTRAL. Uses finalized daily closes; momentum is "
-                "close / close 7 days earlier - 1. Baseline is independent of AI relative bias."
-            )
-        lines.append(
-            "- Relative Bias Provenance: "
-            + (
-                RelativeBiasProvenance(state["relative_bias_provenance"]).value
-                if state.get("relative_bias_provenance")
-                else "unavailable (legacy state)"
-            )
-        )
+        lines.extend(_relative_lines(relative_facts, language))
     if state.get("asset_type") == "crypto":
         lines.extend(
             [
@@ -145,11 +126,12 @@ def decision_summary(state: dict, language: ReportLanguage = "en") -> str:
 
 
 def _vietnamese_summary(
-    state: dict, action: SpotDecision | None, watch: WatchDecision | None
+    state: dict, action: SpotDecision | None, futures: FuturesSummaryFacts
 ) -> str:
     """Separate model bias, executable Spot action and evidence-only Futures watch."""
-    from tradingagents.report_futures_outlook import _conditions
+    from tradingagents.report_futures_outlook import _conditions, vietnamese_review_point
 
+    watch = futures.watch
     missing = "chưa có dữ liệu (unavailable)"
     lines = [
         "#### Thiên hướng mô hình",
@@ -191,21 +173,51 @@ def _vietnamese_summary(
             ]
         )
         lines.extend(_conditions("Lý do / điều kiện quan sát", watch.conditions, "vi"))
+    lines.extend(_conditions("Bằng chứng ngược chiều", futures.counter_conditions, "vi"))
+    lines.append(f"- Nhịp quan sát: {vietnamese_review_point(futures.observation_cadence)}")
+    lines.append(f"- Lần xem xét kịch bản: {vietnamese_review_point(futures.review_point)}")
+    return "\n".join(lines)
+
+
+def _relative_lines(facts: RelativeSummaryFacts, language: ReportLanguage) -> list[str]:
+    """Render identical canonical relative values for both locales."""
+    lines = [f"- Relative 7-Day Bias: {facts.bias.value}"]
+    baseline = facts.baseline
+    available = baseline is not None and baseline.signal != RelativeBaselineSignal.UNAVAILABLE
+    if available:
+        assert baseline is not None
+        assert baseline.ema20 is not None
+        assert baseline.ema50 is not None
+        assert baseline.momentum_7d is not None
         lines.extend(
-            _conditions(
-                "Bằng chứng ngược chiều", tuple(c for c in watch.conditions if not c.met), "vi"
-            )
+            [
+                f"- ETHBTC Close: {decimal_text(baseline.evidence.daily_candles[-1].close)}",
+                f"- ETHBTC EMA20: {decimal_text(baseline.ema20)}",
+                f"- ETHBTC EMA50: {decimal_text(baseline.ema50)}",
+                f"- ETHBTC 7-Day Momentum (fraction): {decimal_text(baseline.momentum_7d)}",
+            ]
         )
     lines.append(
-        "- Lần xem xét tiếp theo: nến 1h đóng kế tiếp (next_1h_close)"
-        if watch is not None and watch.cutoff is not None
-        else f"- Lần xem xét tiếp theo: {missing}"
+        "- Deterministic Baseline: " + (baseline.signal.value if baseline else "UNAVAILABLE")
     )
-    if is_relative_run(state):
-        lines.append(
-            f"- Relative 7-Day Bias: {RelativeBias(state.get('relative_bias_7d') or 'REVIEW').value}"
+    if available:
+        rule = (
+            "EMA20 > EMA50 và động lượng 7 ngày > 0: ETH_OUTPERFORM; "
+            "EMA20 < EMA50 và động lượng < 0: BTC_OUTPERFORM; còn lại NEUTRAL. "
+            "Dùng giá đóng cửa ngày đã hoàn tất; động lượng = close / close 7 ngày trước - 1. "
+            "Baseline độc lập với thiên hướng tương đối của AI."
+            if language == "vi"
+            else "EMA20 > EMA50 and 7-day momentum > 0 gives "
+            "ETH_OUTPERFORM; EMA20 < EMA50 and momentum < 0 gives BTC_OUTPERFORM; "
+            "otherwise NEUTRAL. Uses finalized daily closes; momentum is "
+            "close / close 7 days earlier - 1. Baseline is independent of AI relative bias."
         )
-    return "\n".join(lines)
+        lines.append("- ETHBTC Baseline Rule: " + rule)
+    lines.append(
+        "- Relative Bias Provenance: "
+        + (facts.provenance.value if facts.provenance is not None else "unavailable (legacy state)")
+    )
+    return lines
 
 
 def observed_sources(state: dict, *, include_patterns: bool = True) -> str:

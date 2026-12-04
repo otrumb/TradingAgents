@@ -11,6 +11,7 @@ from tests.test_crypto_relative import evidence
 from tradingagents.reporting import write_report_tree
 
 
+@pytest.mark.parametrize("language", ["English", "Vietnamese"])
 @pytest.mark.parametrize(
     "prices,signal,ema20,ema50,momentum",
     [
@@ -20,7 +21,13 @@ from tradingagents.reporting import write_report_tree
     ],
 )
 def test_saved_summary_exposes_exact_finalized_baseline_without_mutating_facts(
-    tmp_path: Path, prices: range | list[int], signal: str, ema20: str, ema50: str, momentum: str
+    tmp_path: Path,
+    prices: range | list[int],
+    signal: str,
+    ema20: str,
+    ema50: str,
+    momentum: str,
+    language: str,
 ) -> None:
     from tradingagents.relative_run import relative_signal
 
@@ -38,18 +45,24 @@ def test_saved_summary_exposes_exact_finalized_baseline_without_mutating_facts(
     original = deepcopy(state)
     journal_facts = relative_signal(state, "Sell")
 
-    report = write_report_tree(state, "ETHUSD", tmp_path, html=False)
+    report = write_report_tree(
+        state, "ETHUSD", tmp_path, html=False, settings={"output_language": language}
+    )
 
     summary = (tmp_path / "0_summary" / "decision.md").read_text(encoding="utf-8")
-    fields = dict(line.removeprefix("- ").split(": ", 1) for line in summary.splitlines())
+    fields = dict(
+        line.removeprefix("- ").split(": ", 1)
+        for line in summary.splitlines()
+        if line.startswith("- ") and ": " in line
+    )
     assert fields["ETHBTC Close"] == str(prices[-1])
     assert fields["ETHBTC EMA20"] == ema20
     assert fields["ETHBTC EMA50"] == ema50
     assert fields["ETHBTC 7-Day Momentum (fraction)"] == momentum
     assert fields["Deterministic Baseline"] == signal
     assert fields["Relative 7-Day Bias"] == "BTC_OUTPERFORM"
+    assert fields["Relative Bias Provenance"] == "structured"
     assert fields["Absolute Bias"] == "Sell"
-    assert summary.splitlines()[2].startswith("- ETHBTC Close: ")
     assert summary in report.read_text(encoding="utf-8")
     assert json.loads((tmp_path / "evidence" / "crypto_ethbtc_relative.json").read_text()) == (
         source.model_dump(mode="json")
@@ -59,8 +72,9 @@ def test_saved_summary_exposes_exact_finalized_baseline_without_mutating_facts(
 
 
 @pytest.mark.parametrize("history", ["missing", "empty", "short", "gap"])
+@pytest.mark.parametrize("language", ["English", "Vietnamese"])
 def test_unavailable_history_never_displays_partial_baseline_metrics(
-    tmp_path: Path, history: Literal["missing", "empty", "short", "gap"]
+    tmp_path: Path, history: Literal["missing", "empty", "short", "gap"], language: str
 ) -> None:
     source = evidence(Decimal(price) for price in range(1, 52))
     raw = source.model_dump(mode="json")
@@ -86,11 +100,13 @@ def test_unavailable_history_never_displays_partial_baseline_metrics(
         "crypto_relative_evidence": payload,
     }
 
-    write_report_tree(state, "ETHUSD", tmp_path, html=False)
+    before = deepcopy(state)
+    write_report_tree(state, "ETHUSD", tmp_path, html=False, settings={"output_language": language})
 
     summary = (tmp_path / "0_summary" / "decision.md").read_text(encoding="utf-8")
     assert "Deterministic Baseline: UNAVAILABLE" in summary
     assert not any(line.startswith("- ETHBTC ") for line in summary.splitlines())
+    assert state == before
 
 
 @pytest.mark.parametrize("malformation", ["json", "nonfinite", "unfinished", "symbol"])
