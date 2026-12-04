@@ -26,6 +26,7 @@ from tradingagents.agents.state import AgentState
 
 from .analyst_execution import build_analyst_execution_plan
 from .conditional_logic import ConditionalLogic
+from .futures_outlook import FuturesOutlookFactory, create_futures_outlook_node
 
 logger = logging.getLogger(__name__)
 
@@ -118,7 +119,10 @@ class GraphSetup:
         self.max_tool_rounds = max_tool_rounds
 
     def setup_graph(
-        self, selected_analysts=("market", "social", "news", "fundamentals"), memory_node=None
+        self,
+        selected_analysts=("market", "social", "news", "fundamentals"),
+        memory_node=None,
+        futures_outlook_factory: FuturesOutlookFactory | None = None,
     ):
         """Set up and compile the agent workflow graph.
 
@@ -130,6 +134,8 @@ class GraphSetup:
                 - "fundamentals": Fundamentals analyst
             memory_node: Node that settles past decisions and returns the run's
                 ``past_context``. It runs alongside the analysts.
+            futures_outlook_factory: Optional typed reference generator factory,
+                using the existing quick model after the Portfolio Manager finishes.
         """
         plan = build_analyst_execution_plan(selected_analysts)
 
@@ -196,6 +202,13 @@ class GraphSetup:
                 RISK_ANALYSIS_PATH_MAP,
             )
 
-        workflow.add_edge("Portfolio Manager", END)
+        generator = (
+            futures_outlook_factory(self.quick_thinking_llm)
+            if futures_outlook_factory is not None
+            else None
+        )
+        workflow.add_node("Futures Outlook", create_futures_outlook_node(generator))
+        workflow.add_edge("Portfolio Manager", "Futures Outlook")
+        workflow.add_edge("Futures Outlook", END)
 
         return workflow

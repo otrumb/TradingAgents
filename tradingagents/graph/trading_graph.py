@@ -4,11 +4,13 @@ import logging
 import os
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
+from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
 import tradingagents
 from tradingagents.agents.context import build_instrument_context, resolve_instrument_identity
+from tradingagents.agents.futures_outlook import create_futures_outlook
 from tradingagents.agents.rating import run_rating
 from tradingagents.dataflows.config import run_config, run_config_context, set_config
 from tradingagents.dataflows.crypto_relative import collect_relative_prices
@@ -26,11 +28,16 @@ from tradingagents.reporting import write_report_tree
 
 from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
 from .conditional_logic import ConditionalLogic
+from .futures_outlook import FuturesOutlookFactory
 from .propagation import Propagator
 from .run_decisions import initialize_decisions
 from .setup import GraphSetup
 
 logger = logging.getLogger(__name__)
+
+
+class _DefaultFuturesOutlook(Enum):
+    FACTORY = auto()
 
 
 def _validate_trade_date(trade_date) -> str:
@@ -69,6 +76,9 @@ class TradingAgentsGraph:
         debug=False,
         config: dict[str, Any] = None,
         callbacks: list | None = None,
+        futures_outlook_factory: FuturesOutlookFactory
+        | None
+        | _DefaultFuturesOutlook = _DefaultFuturesOutlook.FACTORY,
     ):
         """Initialize the trading agents graph and components.
 
@@ -77,6 +87,7 @@ class TradingAgentsGraph:
             debug: Whether to run in debug mode
             config: Configuration dictionary. If None, uses default config
             callbacks: Optional list of callback handlers (e.g., for tracking LLM/tool stats)
+            futures_outlook_factory: Defaults to the quick-model outlook; None disables it.
         """
         self.debug = debug
         self.config = config or DEFAULT_CONFIG
@@ -125,7 +136,13 @@ class TradingAgentsGraph:
 
         # Set up the graph: keep the workflow for recompilation with a checkpointer.
         self.workflow = self.graph_setup.setup_graph(
-            selected_analysts, memory_node=self._memory_step
+            selected_analysts,
+            memory_node=self._memory_step,
+            futures_outlook_factory=(
+                create_futures_outlook
+                if futures_outlook_factory is _DefaultFuturesOutlook.FACTORY
+                else futures_outlook_factory
+            ),
         )
         self.graph = self.workflow.compile()
         self._checkpointer_ctx = None
@@ -184,6 +201,7 @@ class TradingAgentsGraph:
                 "memory=parallel",
                 "spot=run-start-dated",
                 "relative=ethbtc-run-start-v1",
+                "futures-outlook=post-pm-v1",
                 f"settings={digest}",
             ]
         )
