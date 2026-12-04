@@ -13,6 +13,7 @@ from tradingagents.dataflows.futures_outlook_models import (
     validate_outlook,
 )
 from tradingagents.dataflows.symbols import crypto_base
+from tradingagents.report_language import ReportLanguage, label as localized_label
 
 MAX_CONDITIONS: Final = 6
 MAX_TEXT: Final = 320
@@ -63,13 +64,20 @@ def _text(value: str) -> str:
     return escape(value[:MAX_TEXT]).replace("_", "&#95;").replace("|", "&#124;")
 
 
-def _conditions(label: str, conditions: Sequence[WatchCondition]) -> list[str]:
-    lines = [f"- {label}:"]
+def _conditions(
+    title: str, conditions: Sequence[WatchCondition], language: ReportLanguage = "en"
+) -> list[str]:
+    lines = [f"- {title}:"]
     if not conditions:
-        return [f"- {label}: unavailable"]
+        return [
+            f"- {title}: "
+            + localized_label(language, "unavailable", "chưa có dữ liệu (unavailable)")
+        ]
     for condition in conditions[:MAX_CONDITIONS]:
         lines.append(
-            f"  - Evidence condition: {condition.interval} {_text(condition.name)}; "
+            "  - "
+            + localized_label(language, "Evidence condition", "Điều kiện bằng chứng")
+            + f": {condition.interval} {_text(condition.name)}; "
             f"observed {_text(str(condition.observed))}; "
             f"comparison {escape(condition.comparison)}; "
             f"threshold {_text(str(condition.threshold))}; "
@@ -80,8 +88,10 @@ def _conditions(label: str, conditions: Sequence[WatchCondition]) -> list[str]:
     return lines
 
 
-def render_outlook(outlook: FuturesReferenceOutlook) -> str:
+def render_outlook(outlook: FuturesReferenceOutlook, language: ReportLanguage = "en") -> str:
     """Use identical deterministic Markdown parts for standalone and HTML reports."""
+    if language == "vi":
+        return _vietnamese_outlook(outlook)
     lines = [
         "- Authority: reference-only",
         "- Scope: non-executable",
@@ -112,4 +122,45 @@ def render_outlook(outlook: FuturesReferenceOutlook) -> str:
     lines.append(f"- Next review point: {_text(outlook.review_point)}")
     if outlook.unavailable_reason is not None:
         lines.append(f"- Unavailable reason: {_text(outlook.unavailable_reason)}")
+    return "\n".join(lines)
+
+
+def _vietnamese_outlook(outlook: FuturesReferenceOutlook) -> str:
+    """Project typed citations only; never render model-written rationale."""
+    lines = [
+        "- Thẩm quyền: reference-only; phạm vi: non-executable.",
+        f"- Trạng thái: {outlook.status}",
+        f"- Thiên hướng tham khảo (Leaning): {outlook.leaning}",
+        f"- Thời điểm: {outlook.as_of.isoformat() if outlook.as_of else 'unavailable'}",
+        f"- Nguồn: {outlook.provenance.source}; {outlook.provenance.market}",
+        "- Diễn giải tự do: chỉ lưu trong sidecar gốc; không dùng làm quyết định.",
+    ]
+    for title, scenario in (
+        ("Kịch bản chính", outlook.primary_scenario),
+        ("Kịch bản ngược chiều", outlook.counter_scenario),
+    ):
+        lines.append(f"- {title}: {scenario.leaning if scenario else 'unavailable'}")
+        lines.extend(
+            _conditions(title + " / bằng chứng", scenario.conditions if scenario else (), "vi")
+        )
+    lines.extend(_conditions("Lý do / điều kiện củng cố", outlook.strengthening, "vi"))
+    lines.extend(
+        _conditions("Bằng chứng ngược chiều / mất hiệu lực", outlook.weakening_invalidation, "vi")
+    )
+    lines.append(
+        "- Dữ liệu còn thiếu: "
+        + (", ".join(_text(x) for x in outlook.missing_evidence[:MAX_CONDITIONS]) or "không có")
+    )
+    review = {
+        "next_1h_close": "nến 1h đóng kế tiếp",
+        "next_4h_close": "nến 4h đóng kế tiếp",
+        "next_1d_close": "nến 1d đóng kế tiếp",
+        "evidence_refresh": "cập nhật bằng chứng",
+        "unavailable": "chưa có dữ liệu",
+    }
+    lines.append(
+        f"- Lần xem xét tiếp theo: {review[outlook.review_point]} ({outlook.review_point})"
+    )
+    if outlook.unavailable_reason is not None:
+        lines.append(f"- Lý do chưa có dữ liệu: {outlook.unavailable_reason}")
     return "\n".join(lines)

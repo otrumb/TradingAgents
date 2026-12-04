@@ -17,10 +17,11 @@ from tradingagents.relative_run import (
     is_relative_run,
     relative_evidence,
 )
+from tradingagents.report_language import ReportLanguage
 from tradingagents.spot_decision import SpotAllocation, SpotDecision, derive_spot_action
 
 
-def decision_summary(state: dict) -> str:
+def decision_summary(state: dict, language: ReportLanguage = "en") -> str:
     relative = relative_evidence(state)
     allocation = (
         SpotAllocation.model_validate_json(state["spot_allocation_data"])
@@ -62,6 +63,8 @@ def decision_summary(state: dict) -> str:
         )
     ):
         raise ContextContractError(field="futures watch evidence/decision consistency")
+    if language == "vi":
+        return _vietnamese_summary(state, action, watch)
     if allocation is None and action is None and watch is None and not is_relative_run(state):
         return ""
     lines = [f"- Market Bias: {run_rating(state)}"]
@@ -138,6 +141,70 @@ def decision_summary(state: dict) -> str:
     observed = observed_sources(state, include_patterns=False)
     if observed:
         lines.append("- Observed evidence: " + observed)
+    return "\n".join(lines)
+
+
+def _vietnamese_summary(
+    state: dict, action: SpotDecision | None, watch: WatchDecision | None
+) -> str:
+    """Separate model bias, executable Spot action and evidence-only Futures watch."""
+    from tradingagents.report_futures_outlook import _conditions
+
+    missing = "chưa có dữ liệu (unavailable)"
+    lines = [
+        "#### Thiên hướng mô hình",
+        f"- Market Bias (giá trị gốc): {run_rating(state)}",
+        f"- Lý do có cấu trúc: {missing}",
+        f"- Bằng chứng ngược chiều: {missing}",
+        f"- Lần xem xét tiếp theo: {missing}",
+        "#### Hành động Spot",
+        "- Thẩm quyền: authoritative; chỉ Spot Action có phạm vi thực thi.",
+        "- NO TRADE không cho phép đặt lệnh; Futures chỉ dùng theo dõi/tham khảo.",
+    ]
+    if action is None:
+        lines.append(f"- Spot Action: {missing}")
+    else:
+        lines.extend(
+            [
+                f"- Spot Action: {action.action}; khối lượng {action.quantity}",
+                f"- Vị thế Spot: {action.allocation.ticker}; "
+                f"khối lượng đang giữ {action.allocation.held_quantity}",
+                f"- Lý do: Market Bias={action.market_bias}; quy tắc phân bổ Spot xác định.",
+            ]
+        )
+    lines.extend(
+        [
+            f"- Bằng chứng ngược chiều: {missing}",
+            f"- Lần xem xét tiếp theo: {missing}",
+            "#### Theo dõi Futures (Futures Watch)",
+            "- Thẩm quyền: watch-only; không cho phép đặt lệnh.",
+        ]
+    )
+    if watch is None:
+        lines.append(f"- Futures Watch 1d/4h/1h: {missing}")
+    else:
+        lines.extend(
+            [
+                f"- Futures Watch: {watch.action}; 1d {watch.bias}; 4h {watch.setup}; 1h {watch.trigger}",
+                "- Trạng thái 1d/4h/1h: " + "/".join(watch.statuses),
+                "- Lý do chờ: " + (", ".join(watch.reasons) or "không có"),
+            ]
+        )
+        lines.extend(_conditions("Lý do / điều kiện quan sát", watch.conditions, "vi"))
+        lines.extend(
+            _conditions(
+                "Bằng chứng ngược chiều", tuple(c for c in watch.conditions if not c.met), "vi"
+            )
+        )
+    lines.append(
+        "- Lần xem xét tiếp theo: nến 1h đóng kế tiếp (next_1h_close)"
+        if watch is not None and watch.cutoff is not None
+        else f"- Lần xem xét tiếp theo: {missing}"
+    )
+    if is_relative_run(state):
+        lines.append(
+            f"- Relative 7-Day Bias: {RelativeBias(state.get('relative_bias_7d') or 'REVIEW').value}"
+        )
     return "\n".join(lines)
 
 

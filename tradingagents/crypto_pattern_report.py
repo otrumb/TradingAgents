@@ -11,6 +11,7 @@ from tradingagents.dataflows.crypto_pattern_models import (
     CryptoPatternSummary,
 )
 from tradingagents.dataflows.symbols import crypto_base
+from tradingagents.report_language import ReportLanguage, label, localized_labels
 
 MAX_EVENTS: Final = 18
 
@@ -65,11 +66,15 @@ def _text(value: str) -> str:
     )
 
 
-def render_patterns(summary: CryptoPatternSummary) -> str:
+def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "en") -> str:
     """Render compact latest-bar evidence, never detector arrays or error payloads."""
     counts = {row.disposition: row.count for row in summary.catalog.dispositions}
     lines = [
-        "Evidence only: certified historical observations; no predictive or execution meaning.",
+        label(
+            language,
+            "Evidence only: certified historical observations; no predictive or execution meaning.",
+            "Chỉ là bằng chứng: quan sát lịch sử đã kiểm chứng; không dự báo hoặc cho phép thực thi.",
+        ),
         f"- Catalog: {summary.catalog.total_count} total; "
         f"available {counts.get('available', 0)}; "
         f"quarantined {counts.get('quarantined', 0)}; "
@@ -123,4 +128,4 @@ def render_patterns(summary: CryptoPatternSummary) -> str:
             )
         if len(latest) > MAX_EVENTS:
             lines.append(f"- Additional latest events omitted: {len(latest) - MAX_EVENTS}.")
-    return "\n".join(lines)
+    return localized_labels("\n".join(lines), language)
