@@ -15,6 +15,7 @@ from tradingagents.dataflows.futures_outlook_models import (
 )
 from tradingagents.dataflows.symbols import crypto_base
 from tradingagents.report_language import ReportLanguage, label as localized_label
+from tradingagents.report_summary_facts import WatchDataStatus
 
 MAX_CONDITIONS: Final = 6
 MAX_TEXT: Final = 320
@@ -141,21 +142,33 @@ def _vietnamese_outlook(outlook: FuturesReferenceOutlook) -> str:
         ("Kịch bản ngược chiều", outlook.counter_scenario),
     ):
         lines.append(f"- {title}: {scenario.leaning if scenario else 'unavailable'}")
+        if scenario is not None:
+            lines.extend(_conditions(title + " / bằng chứng", scenario.conditions, "vi"))
+    if outlook.status == "available":
+        lines.extend(_conditions("Lý do / điều kiện củng cố", outlook.strengthening, "vi"))
         lines.extend(
-            _conditions(title + " / bằng chứng", scenario.conditions if scenario else (), "vi")
+            _conditions(
+                "Bằng chứng ngược chiều / mất hiệu lực", outlook.weakening_invalidation, "vi"
+            )
         )
-    lines.extend(_conditions("Lý do / điều kiện củng cố", outlook.strengthening, "vi"))
-    lines.extend(
-        _conditions("Bằng chứng ngược chiều / mất hiệu lực", outlook.weakening_invalidation, "vi")
-    )
     lines.append(
-        "- Dữ liệu còn thiếu: "
+        "- Điều kiện Watch chưa đạt: "
         + (", ".join(_text(x) for x in outlook.missing_evidence[:MAX_CONDITIONS]) or "không có")
     )
     lines.append(f"- Lần xem xét tiếp theo: {vietnamese_review_point(outlook.review_point)}")
     if outlook.unavailable_reason is not None:
-        lines.append(f"- Lý do chưa có dữ liệu: {outlook.unavailable_reason}")
+        lines.append(f"- Lý do chưa có diễn giải AI: {outlook.unavailable_reason}")
     return "\n".join(lines)
+
+
+def vietnamese_watch_data_status(status: WatchDataStatus) -> str:
+    text = {
+        "sufficient": "đủ dữ liệu",
+        "unavailable": "chưa có dữ liệu",
+        "insufficient_history": "chưa đủ lịch sử",
+        "stale": "dữ liệu cũ",
+    }[status]
+    return f"{text} ({status})"
 
 
 def vietnamese_review_point(review: ReviewPoint) -> str:

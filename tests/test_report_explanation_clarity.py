@@ -1,0 +1,143 @@
+import json
+import re
+from copy import deepcopy
+from decimal import Decimal
+from html import unescape
+from pathlib import Path
+from typing import Literal
+
+import pytest
+
+from tests.test_crypto_relative import evidence
+from tests.test_futures_outlook import snapshot
+from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
+from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
+from tradingagents.dataflows.futures_outlook_models import unavailable_outlook
+from tradingagents.report_summary_facts import FuturesSummaryFacts, WatchDataStatus
+from tradingagents.reporting import write_report_tree
+
+
+def sections(markdown: str) -> dict[str, dict[str, str]]:
+    result: dict[str, dict[str, str]] = {}
+    current: dict[str, str] = {}
+    for line in markdown.splitlines():
+        if line.startswith("#### "):
+            current = {}
+            result[line[5:]] = current
+        elif line.startswith("- ") and ": " in line:
+            key, value = line[2:].split(": ", 1)
+            current[key] = value
+    return result
+
+
+def btc_missing_setup() -> WatchSnapshot:
+    source = snapshot(wait=False)
+    four = source.series[1]
+    candles = list(four.candles)
+    candles[-2] = candles[-2].model_copy(update={"high": candles[-2].close + 1})
+    return source.model_copy(
+        update={
+            "series": (
+                source.series[0],
+                four.model_copy(update={"candles": tuple(candles)}),
+                source.series[2],
+            )
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "statuses,expected",
+    [
+        (("ok", "ok", "ok"), "sufficient"),
+        (("ok", "stale", "ok"), "stale"),
+        (("stale", "insufficient_history", "ok"), "insufficient_history"),
+        (("insufficient_history", "stale", "unavailable"), "unavailable"),
+    ],
+)
+def test_watch_data_status_uses_status_precedence_not_wait_reasons(
+    statuses: tuple[Literal["ok", "unavailable", "insufficient_history", "stale"], ...],
+    expected: WatchDataStatus,
+) -> None:
+    raw = evaluate_watch(snapshot()).model_dump(mode="json")
+    raw["statuses"] = statuses
+    raw["reasons"] = ["missing_setup"]
+    watch = WatchDecision.model_validate(raw)
+
+    assert FuturesSummaryFacts(watch, None).watch_data_status == expected
+
+
+def test_absent_watch_has_unavailable_data_status() -> None:
+    assert FuturesSummaryFacts(None, None).watch_data_status == "unavailable"
+
+
+@pytest.mark.parametrize("asset", ["BTC", "ETH"])
+def test_complete_watch_keeps_data_sufficiency_separate_from_failed_ai(
+    tmp_path: Path, asset: str
+) -> None:
+    source = (
+        btc_missing_setup()
+        if asset == "BTC"
+        else snapshot().model_copy(update={"asset": "ETH", "symbol": "ETHUSDT"})
+    )
+    watch = evaluate_watch(source)
+    assert watch.reasons == (("missing_setup",) if asset == "BTC" else ("missing_trigger",))
+    outlook = unavailable_outlook(watch, "generation_failed")
+    state = {
+        "asset_type": "crypto",
+        "company_of_interest": f"{asset}USD",
+        "trade_date": "2024-02-29",
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+        "crypto_futures_watch_data": watch.model_dump_json(),
+        "crypto_futures_outlook_data": outlook.model_dump_json(),
+    }
+    if asset == "ETH":
+        state["crypto_relative_evidence"] = evidence(
+            Decimal(p) for p in range(1, 51)
+        ).model_dump_json()
+    before = deepcopy(state)
+
+    write_report_tree(state, f"{asset}USD", tmp_path, settings={"output_language": "Vietnamese"})
+
+    parsed = sections((tmp_path / "0_summary/decision.md").read_text(encoding="utf-8"))
+    futures = parsed["Theo dõi Futures (Futures Watch)"]
+    assert re.findall(r"\((\w+)\)", futures["Dữ liệu Watch"]) == ["sufficient"]
+    assert futures["Lý do chờ"] == watch.reasons[0]
+    assert re.findall(r"\((\w+)\)", futures["Diễn giải AI"]) == ["generation_failed"]
+    if asset == "BTC":
+        assert re.findall(r"\((\w+)\)", futures["Thiết lập còn thiếu"]) == ["missing_setup"]
+    assert futures["Futures Watch"] == (
+        f"wait; 1d {watch.bias}; 4h {watch.setup}; 1h {watch.trigger}"
+    )
+    condition = next(c for c in watch.conditions if c.name == "short:close_below_prior_20_low")
+    comparison = re.search(r"\((\d+) (<) (\d+)\)", futures["Quan sát 1h"])
+    assert comparison is not None
+    assert comparison.groups() == (
+        str(condition.observed),
+        condition.comparison,
+        str(condition.threshold),
+    )
+    assert not any(key.startswith("ETHBTC") for key in futures)
+    if asset == "ETH":
+        relative = parsed["Tương quan ETH/BTC"]
+        assert relative["ETHBTC Close"] == "50"
+        assert list(parsed).index("Tương quan ETH/BTC") < list(parsed).index(
+            "Theo dõi Futures (Futures Watch)"
+        )
+    outlook_fields = dict(
+        line[2:].split(": ", 1)
+        for line in (tmp_path / "8_futures_outlook/outlook.md")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.startswith("- ") and ": " in line
+    )
+    assert outlook_fields["Lý do chưa có diễn giải AI"] == "generation_failed"
+    assert unescape(outlook_fields["Điều kiện Watch chưa đạt"]) == watch.reasons[0]
+    for filename, expected in (
+        ("crypto_futures_outlook.json", outlook),
+        ("crypto_futures_watch_decision.json", watch),
+    ):
+        assert json.loads((tmp_path / "evidence" / filename).read_text()) == expected.model_dump(
+            mode="json"
+        )
+    assert state == before

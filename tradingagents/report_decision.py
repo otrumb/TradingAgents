@@ -71,15 +71,19 @@ def decision_summary(
         RelativeSummaryFacts.from_evidence(state, relative) if is_relative_run(state) else None
     )
     if language == "vi":
-        summary = _vietnamese_summary(state, action, FuturesSummaryFacts(watch, outlook))
-        if relative_facts is not None:
-            summary += "\n" + "\n".join(
-                [
-                    f"- Absolute Bias: {run_rating(state)}",
-                    *_relative_lines(relative_facts, language),
-                ]
-            )
-        return summary
+        relative_lines = (
+            [
+                "#### Tương quan ETH/BTC",
+                f"- Absolute Bias: {run_rating(state)}",
+                *_relative_lines(relative_facts, language),
+            ]
+            if relative_facts is not None
+            else []
+        )
+        relative_lines.append(
+            _vietnamese_summary(state, action, FuturesSummaryFacts(watch, outlook))
+        )
+        return "\n".join(relative_lines)
     if allocation is None and action is None and watch is None and not is_relative_run(state):
         return ""
     lines = [f"- Market Bias: {run_rating(state)}"]
@@ -172,7 +176,27 @@ def _vietnamese_summary(
                 "- Lý do chờ: " + (", ".join(watch.reasons) or "không có"),
             ]
         )
-        lines.extend(_conditions("Lý do / điều kiện quan sát", watch.conditions, "vi"))
+        if "missing_setup" in watch.reasons:
+            lines.append("- Thiết lập còn thiếu: chưa đạt thiết lập 4h bắt buộc (missing_setup).")
+        for condition in watch.conditions:
+            boundary = "high" if watch.bias == "long" else "low"
+            relation = "above" if watch.bias == "long" else "below"
+            if (
+                condition.interval == "1h"
+                and condition.name == f"{watch.bias}:close_{relation}_prior_20_{boundary}"
+            ):
+                level = "đỉnh" if watch.bias == "long" else "đáy"
+                lines.append(
+                    f"- Quan sát 1h: {watch.asset} {'đã phá' if condition.met else 'chưa phá'} {level} 20 nến trước; "
+                    f"kích hoạt {watch.bias} {'đã đạt' if condition.met else 'chưa đạt'} "
+                    f"({condition.observed} {condition.comparison} {condition.threshold})."
+                )
+    status = futures.watch_data_status
+    from tradingagents.report_futures_outlook import vietnamese_watch_data_status
+
+    lines.append(f"- Dữ liệu Watch: {vietnamese_watch_data_status(status)}")
+    if futures.outlook is not None and futures.outlook.unavailable_reason is not None:
+        lines.append(f"- Diễn giải AI: chưa có diễn giải AI ({futures.outlook.unavailable_reason})")
     lines.extend(_conditions("Bằng chứng ngược chiều", futures.counter_conditions, "vi"))
     lines.append(f"- Nhịp quan sát: {vietnamese_review_point(futures.observation_cadence)}")
     lines.append(f"- Lần xem xét kịch bản: {vietnamese_review_point(futures.review_point)}")

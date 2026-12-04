@@ -1,12 +1,15 @@
 """Pure typed facts shared by localized decision summaries."""
 
 from dataclasses import dataclass
+from typing import Literal
 
 from tradingagents.dataflows.crypto_relative import calculate_relative_baseline
 from tradingagents.dataflows.crypto_relative_models import RelativeBaseline, RelativePriceContext
 from tradingagents.dataflows.crypto_watch_models import WatchCondition, WatchDecision
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook, ReviewPoint
 from tradingagents.relative_run import RelativeBias, RelativeBiasProvenance
+
+WatchDataStatus = Literal["unavailable", "insufficient_history", "stale", "sufficient"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +36,17 @@ class RelativeSummaryFacts:
 class FuturesSummaryFacts:
     watch: WatchDecision | None
     outlook: FuturesReferenceOutlook | None
+
+    @property
+    def watch_data_status(self) -> WatchDataStatus:
+        """Aggregate evidence quality independently of signal readiness or AI generation."""
+        if self.watch is None:
+            return "unavailable"
+        precedence: tuple[WatchDataStatus, ...] = ("unavailable", "insufficient_history", "stale")
+        for status in precedence:
+            if status in self.watch.statuses:
+                return status
+        return "sufficient"
 
     @property
     def observation_cadence(self) -> ReviewPoint:
