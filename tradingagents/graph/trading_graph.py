@@ -361,6 +361,8 @@ class TradingAgentsGraph:
         and loads them alongside the analysts (see ``_memory_step``).
         """
         trade_date = _validate_trade_date(trade_date)
+        if asset_type == "crypto" and date.fromisoformat(trade_date) > datetime.now(UTC).date():
+            raise ValueError(f"trade_date cannot be in the future UTC: {trade_date}")
         if getattr(self, "_resuming", False):
             return None
         current = date.fromisoformat(trade_date) == datetime.now(UTC).date()
