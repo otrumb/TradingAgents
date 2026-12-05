@@ -62,8 +62,14 @@ def initialize_decisions(
                 )
             # Empty Spot streams have no retrieval timestamp; only their unavailable
             # status uses the supplied watch observation or the run's analysis clock.
+            # Current finality uses Spot's exchange clock even when the host lags.
             observed_at = max(
-                (candle.retrieved_at for candle in spot.daily_candles),
+                (
+                    max(candle.retrieved_at, candle.server_time)
+                    if current and candle.server_time is not None
+                    else candle.retrieved_at
+                    for candle in spot.daily_candles
+                ),
                 default=(
                     spot.intraday.retrieved_at
                     if spot.intraday is not None
