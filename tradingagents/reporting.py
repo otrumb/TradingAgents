@@ -10,10 +10,11 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from tradingagents.crypto_pattern_report import validate_patterns
 from tradingagents.crypto_report import project_crypto_prose, without_json_dumps
 from tradingagents.dataflows.crypto_derivatives_models import DerivativesHistory
 from tradingagents.dataflows.crypto_models import CryptoContext
-from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
+from tradingagents.dataflows.crypto_pattern_legacy import LegacyPatternEvidence
 from tradingagents.dataflows.crypto_relative_models import RelativePriceContext
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
@@ -155,13 +156,25 @@ def write_report_tree(
         _section_parts(final_state) if final_state.get("asset_type") == "crypto" else []
     )
     save_path.mkdir(parents=True, exist_ok=True)
+    patterns = validate_patterns(final_state)
+    pattern_path = save_path / "evidence" / "crypto_patterns.json"
+    if patterns is None:
+        pattern_path.unlink(missing_ok=True)
+    else:
+        pattern_path.parent.mkdir(exist_ok=True)
+        pattern_path.write_bytes(
+            patterns.evidence_json
+            if isinstance(patterns, LegacyPatternEvidence)
+            else json.dumps(patterns.model_dump(mode="json"), sort_keys=True, indent=2).encode(
+                "utf-8"
+            )
+        )
     for key, filename, model in (
         ("crypto_market_data", "crypto_spot.json", SpotPriceContext),
         ("crypto_context_data", "crypto_context.json", CryptoContext),
         ("crypto_derivatives_data", "crypto_derivatives.json", DerivativesHistory),
         ("crypto_futures_watch_evidence", "crypto_futures_watch.json", WatchSnapshot),
         ("crypto_futures_watch_data", "crypto_futures_watch_decision.json", WatchDecision),
-        ("crypto_pattern_evidence", "crypto_patterns.json", CryptoPatternEvidence),
         ("crypto_relative_evidence", "crypto_ethbtc_relative.json", RelativePriceContext),
         ("crypto_futures_outlook_data", "crypto_futures_outlook.json", FuturesReferenceOutlook),
     ):
