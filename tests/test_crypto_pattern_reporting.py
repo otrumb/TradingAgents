@@ -9,6 +9,7 @@ from tradingagents.crypto_pattern_report import validate_patterns
 from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_pattern_catalog_v2 import load_pattern_catalog_v2
 from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
+from tradingagents.dataflows.crypto_pattern_semantics import load_pattern_semantics
 from tradingagents.portfolio import PortfolioContext
 from tradingagents.report_decision import decision_summary, observed_sources
 from tradingagents.reporting import write_report_tree
@@ -36,6 +37,9 @@ def evidence() -> CryptoPatternEvidence:
                     "status": "ok",
                     "bar_state": "historical_confirmed",
                     "scan_coverage": {"detected": IDS[:1], "scanned_absent": IDS[1:]},
+                    "chart_coverage": {
+                        "scanned_absent": ("chart.double_bottom", "chart.double_top")
+                    },
                     "bar_count": 30,
                     "required_bars": 20,
                     "first_bar_at": NOW - timedelta(days=30),
@@ -47,6 +51,9 @@ def evidence() -> CryptoPatternEvidence:
                         "runner_version": "1",
                         "dependency_version": "0.8.4",
                         "catalog_digest": "sha256:fixture",
+                        "semantics_registry_version": "fixture",
+                        "semantics_registry_digest": "fixture",
+                        "chart_detector_version": "native-double-turn-v1",
                     },
                     "events": [
                         {
@@ -54,6 +61,9 @@ def evidence() -> CryptoPatternEvidence:
                             "market": "spot",
                             "timeframe": "1d",
                             "pattern_id": IDS[0],
+                            "event_type": "talib",
+                            "output_encoding": "bull_bear_sign",
+                            "directional_semantics": "directional",
                             "status": "confirmed",
                             "raw_signal": 17,
                             "direction": "bullish",
@@ -130,7 +140,7 @@ def test_report_rejects_61_unknown_scanner_ids(evidence, boundary, group):
     raw = evidence.model_dump()
     row = raw["streams"][0]
     row["events"] = (
-        [row["events"][0] | {"pattern_id": pattern_id} for pattern_id in IDS]
+        [event_for(row["events"][0], pattern_id) for pattern_id in IDS]
         if group == "detected"
         else []
     )
@@ -210,7 +220,9 @@ def test_failures_exposed_without_exception_payload(evidence, tmp_path, status):
     row = raw["streams"][0]
     row.update(status=status, events=(), bar_count=0, first_bar_at=None, last_bar_at=None)
     row["scan_coverage"] = None
+    row["chart_coverage"] = None
     if status == "execution_error":
+        row["chart_coverage"] = {"scanned_absent": ("chart.double_bottom", "chart.double_top")}
         row["scan_coverage"] = {
             "scanned_absent": IDS[:60],
             "error": [{"pattern_id": IDS[60], "error_type": "ValueError"}],
@@ -229,14 +241,14 @@ def test_failures_exposed_without_exception_payload(evidence, tmp_path, status):
     else:
         assert "Scan coverage: not scanned" in section
     assert "SECRET" not in section
-    assert len(section) < 1500
+    assert len(section) < 1800
     assert observed_sources(state) == ""
 
 
 def test_bounded_event_count_and_provenance(evidence, tmp_path):
     raw = evidence.model_dump()
     row = raw["streams"][0]
-    row["events"] = [row["events"][0] | {"pattern_id": pattern_id} for pattern_id in IDS]
+    row["events"] = [event_for(row["events"][0], pattern_id) for pattern_id in IDS]
     row["scan_coverage"] = {"detected": IDS}
     row["provenance"]["endpoint"] = "<script>\n" * 1000
     write_report_tree(state_for(CryptoPatternEvidence.model_validate(raw)), "BTC-USD", tmp_path)
@@ -297,3 +309,13 @@ def test_historical_events_do_not_claim_latest_bar_evidence(evidence, tmp_path):
     section = (tmp_path / "6_patterns/patterns.md").read_text()
     assert "No certified latest-bar pattern evidence" in section
     assert "- Pattern " not in section
+
+
+def event_for(template, pattern_id):
+    semantics = load_pattern_semantics().by_function[pattern_id.removeprefix("candles.")]
+    return template | {
+        "pattern_id": pattern_id,
+        "output_encoding": semantics.output_encoding,
+        "directional_semantics": semantics.directional_semantics,
+        "direction": "bullish" if semantics.directional_semantics == "directional" else None,
+    }

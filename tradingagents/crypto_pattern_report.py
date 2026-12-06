@@ -37,13 +37,13 @@ def validate_patterns(state: Mapping[str, str]) -> PatternEvidence | None:
         raise ContextContractError(field="pattern evidence JSON") from error
     if not isinstance(payload, dict):
         raise ContextContractError(field="pattern evidence object")
-    if payload.get("schema_version") == "2":
+    if payload.get("schema_version") in {"2", "3"}:
         legacy = read_legacy_pattern_evidence(raw)
         if compact:
             old_summary = read_legacy_pattern_evidence(compact).payload
             if any(
                 old_summary.get(key) != payload.get(key)
-                for key in ("asset", "run_date", "analysis_date", "catalog")
+                for key in ("schema_version", "asset", "run_date", "analysis_date", "catalog")
             ):
                 raise ContextContractError(field="legacy pattern evidence/summary identity")
         stored_date = payload.get("run_date") or payload.get("analysis_date")
@@ -106,12 +106,12 @@ def render_legacy_patterns(evidence: LegacyPatternEvidence, language: ReportLang
     lines = [
         label(
             language,
-            "Evidence only: legacy schema-v2; not rescanned. Historical catalog counts are not schema-v3 scan coverage.",
-            "Chỉ là bằng chứng: legacy schema-v2; chưa quét lại (not rescanned). Số lượng danh mục cũ không phải phạm vi quét schema-v3.",
+            f"Evidence only: legacy schema-v{evidence.schema_version}; not rescanned or reinterpreted. Archived directions are not reviewed schema-v4 semantics.",
+            f"Chỉ là bằng chứng: legacy schema-v{evidence.schema_version}; chưa quét lại (not rescanned). Hướng lưu trữ chưa được diễn giải lại theo schema-v4.",
         )
     ]
     if type(total) is int and total >= 0:
-        lines.append(f"- Legacy catalog: {total} total (classic-crypto-v1).")
+        lines.append(f"- Legacy catalog: {total} total ({evidence.catalog_version}).")
     lines.append(
         label(
             language,
@@ -158,6 +158,9 @@ def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "e
                 f"- Provenance: runner {_text(provenance.runner_version)}; "
                 f"dependency {_text(provenance.dependency_version)}; "
                 f"catalog {_text(provenance.catalog_digest)}.",
+                f"- Semantics: {_text(provenance.semantics_registry_version)}; "
+                f"digest {_text(provenance.semantics_registry_digest)}; "
+                f"chart detector {_text(provenance.chart_detector_version)}.",
                 f"- Missing conditions: {conditions[row.status]}.",
             ]
         )
@@ -177,8 +180,17 @@ def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "e
                 Counter(error.error_type for error in coverage.error).items()
             ):
                 lines.append(f"- Detector errors: {_text(error_type)}: {count}.")
+        charts = row.chart_coverage
+        if charts is not None:
+            lines.append(
+                f"- Native chart coverage: detected {len(charts.detected)}; absent {len(charts.scanned_absent)}; errors {len(charts.error)} (2 detectors; no Bulkowski variants)."
+            )
         latest = sorted(
-            (event for event in row.latest_events if event.signal_at == row.last_bar_at),
+            (
+                event
+                for event in row.latest_events
+                if event.event_type == "chart" or event.signal_at == row.last_bar_at
+            ),
             key=lambda event: (
                 event.pattern_id,
                 event.signal_at,
@@ -188,11 +200,25 @@ def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "e
         if not latest:
             lines.append("- No certified latest-bar pattern evidence.")
         for event in latest[:MAX_EVENTS]:
-            lines.append(
-                f"- Pattern {_text(event.pattern_id)}; direction {event.direction}; "
-                f"raw signal {event.raw_signal}; signal {event.signal_at}; "
-                f"observable {event.observable_at}."
-            )
+            match event.event_type:
+                case "talib":
+                    lines.append(
+                        f"- Pattern {_text(event.pattern_id)}; direction {event.direction or 'not_applicable'}; "
+                        f"raw signal {event.raw_signal}; signal {event.signal_at}; "
+                        f"output_encoding {event.output_encoding}; "
+                        f"directional_semantics {event.directional_semantics}; "
+                        f"observable {event.observable_at}."
+                    )
+                case "chart":
+                    lines.append(
+                        f"- Pattern {_text(event.pattern_id)}; status {event.status}; "
+                        f"reason {event.reason}; neckline {event.neckline}; "
+                        f"first {event.first_at} at {event.first_price}; "
+                        f"second {event.second_at} at {event.second_price}; "
+                        f"neckline anchor {event.neckline_at}; formed {event.formed_at}; "
+                        f"confirmation {event.confirmation_at or 'not_applicable'}; "
+                        f"signal {event.signal_at}; observable {event.observable_at}."
+                    )
         if len(latest) > MAX_EVENTS:
             lines.append(f"- Additional latest events omitted: {len(latest) - MAX_EVENTS}.")
     return localized_labels("\n".join(lines), language)
