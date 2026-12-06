@@ -8,13 +8,15 @@ from pydantic import ValidationError
 from tradingagents.dataflows.crypto_pattern_legacy import read_legacy_pattern_evidence
 
 OLD = b'{ "schema_version": "2", "catalog": {"catalog_version":"classic-crypto-v1", "total_count":300}, "streams":[{"events":[{"pattern_id":"chart.double_bottom","status":"forming","raw_signal":-1}]}] }\n'
+V3 = OLD.replace(b'"2"', b'"3"').replace(b"classic-crypto-v1", b"classic-crypto-v2")
 
 
 @pytest.mark.parametrize("envelope", ["sidecar", "state", "channels", "checkpoint"])
-def test_passive_legacy_reader_preserves_bytes_and_historical_events(envelope):
-    raw = OLD
+@pytest.mark.parametrize("archive", [OLD, V3])
+def test_passive_legacy_reader_preserves_bytes_and_historical_events(envelope, archive):
+    raw = archive
     if envelope != "sidecar":
-        state = {"crypto_pattern_evidence": OLD.decode()}
+        state = {"crypto_pattern_evidence": archive.decode()}
         if envelope in {"channels", "checkpoint"}:
             state = {"channel_values": state}
         if envelope == "checkpoint":
@@ -23,7 +25,7 @@ def test_passive_legacy_reader_preserves_bytes_and_historical_events(envelope):
     evidence = read_legacy_pattern_evidence(raw)
     assert evidence.label == "legacy"
     assert evidence.raw_bytes == raw
-    assert evidence.evidence_json == OLD
+    assert evidence.evidence_json == archive
     assert evidence.payload["streams"] == [
         {"events": [{"pattern_id": "chart.double_bottom", "status": "forming", "raw_signal": -1}]}
     ]

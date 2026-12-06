@@ -29,6 +29,9 @@ def event_payload() -> dict[str, JsonValue]:
         "pattern_id": IDS[0],
         "status": "confirmed",
         "raw_signal": -200,
+        "event_type": "talib",
+        "output_encoding": "bull_bear_sign",
+        "directional_semantics": "directional",
         "direction": "bearish",
         "signal_at": STAMP.isoformat(),
         "confirmation_at": STAMP.isoformat(),
@@ -129,12 +132,16 @@ def stream_payload(event_payload):
         "last_bar_at": STAMP,
         "events": [event_payload],
         "scan_coverage": {"detected": IDS[:1], "scanned_absent": IDS[1:]},
+        "chart_coverage": {"scanned_absent": ("chart.double_bottom", "chart.double_top")},
         "provenance": {
             "endpoint": "/klines",
             "retrieved_at": STAMP,
             "runner_version": "1",
             "dependency_version": "0.8.4",
             "catalog_digest": "fixture",
+            "semantics_registry_version": "fixture",
+            "semantics_registry_digest": "fixture",
+            "chart_detector_version": "native-double-turn-v1",
         },
     }
     return stream

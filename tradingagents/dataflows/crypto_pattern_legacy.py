@@ -1,4 +1,4 @@
-"""Passive schema 2 JSON reader. Original bytes remain available for audit."""
+"""Passive archived JSON reader. Original bytes remain available for audit."""
 
 from dataclasses import dataclass
 from typing import Literal
@@ -11,11 +11,11 @@ _JSON_OBJECT = TypeAdapter(dict[str, JsonValue])
 
 
 class _LegacyCatalog(BaseModel):
-    catalog_version: Literal["classic-crypto-v1"]
+    catalog_version: Literal["classic-crypto-v1", "classic-crypto-v2"]
 
 
 class _LegacyHeader(BaseModel):
-    schema_version: Literal["2"]
+    schema_version: Literal["2", "3"]
     catalog: _LegacyCatalog
     streams: tuple[dict[str, JsonValue], ...]
 
@@ -25,8 +25,8 @@ class LegacyPatternEvidence:
     raw_bytes: bytes
     evidence_json: bytes
     label: Literal["legacy"] = "legacy"
-    schema_version: Literal["2"] = "2"
-    catalog_version: Literal["classic-crypto-v1"] = "classic-crypto-v1"
+    schema_version: Literal["2", "3"] = "2"
+    catalog_version: Literal["classic-crypto-v1", "classic-crypto-v2"] = "classic-crypto-v1"
 
     @property
     def payload(self) -> dict[str, JsonValue]:
@@ -50,5 +50,15 @@ def read_legacy_pattern_evidence(raw: str | bytes) -> LegacyPatternEvidence:
         if not isinstance(evidence, str) or not evidence:
             raise ContextContractError(field="legacy pattern evidence JSON")
         evidence_json = evidence.encode("utf-8")
-    _LegacyHeader.model_validate_json(evidence_json)
-    return LegacyPatternEvidence(raw_bytes=original, evidence_json=evidence_json)
+    header = _LegacyHeader.model_validate_json(evidence_json)
+    if (header.schema_version, header.catalog.catalog_version) not in {
+        ("2", "classic-crypto-v1"),
+        ("3", "classic-crypto-v2"),
+    }:
+        raise ContextContractError(field="legacy pattern schema/catalog")
+    return LegacyPatternEvidence(
+        raw_bytes=original,
+        evidence_json=evidence_json,
+        schema_version=header.schema_version,
+        catalog_version=header.catalog.catalog_version,
+    )
