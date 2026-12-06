@@ -5,7 +5,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
+from tradingagents.crypto_pattern_report import validate_patterns
 from tradingagents.dataflows.crypto_models import ContextContractError
+from tradingagents.dataflows.crypto_pattern_catalog_v2 import load_pattern_catalog_v2
 from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
 from tradingagents.portfolio import PortfolioContext
 from tradingagents.report_decision import decision_summary, observed_sources
@@ -13,6 +15,9 @@ from tradingagents.reporting import write_report_tree
 from tradingagents.spot_decision import calculate_spot_allocation
 
 NOW = datetime(2026, 1, 10, tzinfo=UTC)
+IDS = tuple(
+    entry.id for entry in load_pattern_catalog_v2().entries if entry.implementation == "talib"
+)
 
 
 @pytest.fixture
@@ -22,20 +27,15 @@ def evidence() -> CryptoPatternEvidence:
             "asset": "BTC",
             "run_date": NOW.date(),
             "analysis_date": "2026-01-10",
-            "catalog": {
-                "total_count": 300,
-                "dispositions": [
-                    {"disposition": "available", "count": 6},
-                    {"disposition": "quarantined", "count": 210},
-                    {"disposition": "unsupported", "count": 84},
-                ],
-            },
+            "catalog": {},
             "streams": [
                 {
                     "asset": "BTC",
                     "market": "spot",
                     "timeframe": "1d",
                     "status": "ok",
+                    "bar_state": "historical_confirmed",
+                    "scan_coverage": {"detected": IDS[:1], "scanned_absent": IDS[1:]},
                     "bar_count": 30,
                     "required_bars": 20,
                     "first_bar_at": NOW - timedelta(days=30),
@@ -45,7 +45,7 @@ def evidence() -> CryptoPatternEvidence:
                         "endpoint": "/api/v3/klines",
                         "retrieved_at": NOW,
                         "runner_version": "1",
-                        "dependency_version": "1.2.2",
+                        "dependency_version": "0.8.4",
                         "catalog_digest": "sha256:fixture",
                     },
                     "events": [
@@ -53,9 +53,9 @@ def evidence() -> CryptoPatternEvidence:
                             "asset": "BTC",
                             "market": "spot",
                             "timeframe": "1d",
-                            "pattern_id": "double_bottom",
+                            "pattern_id": IDS[0],
                             "status": "confirmed",
-                            "anchor_status": "provider_not_exposed",
+                            "raw_signal": 17,
                             "direction": "bullish",
                             "confirmation_at": NOW,
                             "signal_at": NOW,
@@ -124,6 +124,38 @@ def test_valid_but_mismatched_summary_rejected(evidence, tmp_path):
         write_report_tree(state, "BTC-USD", tmp_path)
 
 
+@pytest.mark.parametrize("boundary", ["both", "compact"])
+@pytest.mark.parametrize("group", ["detected", "scanned_absent", "error"])
+def test_report_rejects_61_unknown_scanner_ids(evidence, boundary, group):
+    raw = evidence.model_dump()
+    row = raw["streams"][0]
+    row["events"] = (
+        [row["events"][0] | {"pattern_id": pattern_id} for pattern_id in IDS]
+        if group == "detected"
+        else []
+    )
+    row["status"] = "execution_error" if group == "error" else "ok"
+    row["scan_coverage"] = {
+        group: (
+            [{"pattern_id": pattern_id, "error_type": "ValueError"} for pattern_id in IDS]
+            if group == "error"
+            else IDS
+        )
+    }
+    state = state_for(CryptoPatternEvidence.model_validate(raw))
+    fields = (
+        ("crypto_pattern_evidence", "crypto_pattern_report")
+        if boundary == "both"
+        else ("crypto_pattern_report",)
+    )
+    for field in fields:
+        for index, pattern_id in enumerate(IDS):
+            state[field] = state[field].replace(f'"{pattern_id}"', f'"candles.Fake{index:02d}"')
+
+    with pytest.raises(ValidationError, match="pattern coverage scanner IDs"):
+        validate_patterns(state)
+
+
 def test_latest_only_compact_section_and_unchanged_decision(evidence, tmp_path):
     raw = evidence.model_dump()
     older = raw["streams"][0]["events"][0] | {
@@ -145,8 +177,14 @@ def test_latest_only_compact_section_and_unchanged_decision(evidence, tmp_path):
     assert decision_summary(state) == baseline
     assert (tmp_path / "0_summary/decision.md").read_text() == baseline
     assert section.count("- Pattern ") == 1
-    assert "available 6; quarantined 210; unsupported 84" in section
-    assert "anchor status provider_not_exposed" in section
+    assert (
+        "136 total; 61 TA-Lib candlestick patterns scannable; 75 chart patterns taxonomy-only"
+        in section
+    )
+    assert "detected 1; absent 60; errors 0 (61 scannable)" in section
+    assert "Bar lifecycle: historical_confirmed" in section
+    assert f"{IDS[0]}; direction bullish; raw signal 17" in section
+    assert f"signal {NOW}" in section and f"observable {NOW}" in section
     assert "Evidence only" in section and "Missing conditions: none" in section
     assert not re.search(
         r"\b(buy|sell|hold|order|forecast|probability|score|rating|portfolio|journal)\b",
@@ -171,7 +209,12 @@ def test_failures_exposed_without_exception_payload(evidence, tmp_path, status):
     raw = evidence.model_dump()
     row = raw["streams"][0]
     row.update(status=status, events=(), bar_count=0, first_bar_at=None, last_bar_at=None)
-    row["detector_errors"] = ("SECRET " * 1000,) * 1200
+    row["scan_coverage"] = None
+    if status == "execution_error":
+        row["scan_coverage"] = {
+            "scanned_absent": IDS[:60],
+            "error": [{"pattern_id": IDS[60], "error_type": "ValueError"}],
+        }
     if status == "unavailable":
         row["failure"] = {"kind": "transport", "detail": "SECRET " * 1000}
     state = state_for(CryptoPatternEvidence.model_validate(raw))
@@ -180,7 +223,11 @@ def test_failures_exposed_without_exception_payload(evidence, tmp_path, status):
     section = (tmp_path / "6_patterns/patterns.md").read_text()
     assert f"Status: {status}" in section
     assert "No certified latest-bar pattern evidence" in section
-    assert "Detector errors: 999+" in section
+    if status == "execution_error":
+        assert "detected 0; absent 60; errors 1 (61 scannable)" in section
+        assert "Detector errors: ValueError: 1" in section
+    else:
+        assert "Scan coverage: not scanned" in section
     assert "SECRET" not in section
     assert len(section) < 1500
     assert observed_sources(state) == ""
@@ -189,13 +236,14 @@ def test_failures_exposed_without_exception_payload(evidence, tmp_path, status):
 def test_bounded_event_count_and_provenance(evidence, tmp_path):
     raw = evidence.model_dump()
     row = raw["streams"][0]
-    row["events"] = [row["events"][0] | {"pattern_id": f"pattern{i:03d}"} for i in range(100)]
+    row["events"] = [row["events"][0] | {"pattern_id": pattern_id} for pattern_id in IDS]
+    row["scan_coverage"] = {"detected": IDS}
     row["provenance"]["endpoint"] = "<script>\n" * 1000
     write_report_tree(state_for(CryptoPatternEvidence.model_validate(raw)), "BTC-USD", tmp_path)
     section = (tmp_path / "6_patterns/patterns.md").read_text()
     assert section.count("- Pattern ") == 18
-    assert "Additional latest events omitted: 82" in section
-    assert len(section) < 6500
+    assert "Additional latest events omitted: 43" in section
+    assert len(section) < 7000
     assert "<script>" not in section
 
 
@@ -212,6 +260,7 @@ def test_observed_source_uses_validated_provenance(evidence, tmp_path, source, m
     row = raw["streams"][0]
     row["market"] = market
     row["events"] = ()
+    row["scan_coverage"] = {"scanned_absent": IDS}
     row["provenance"]["source"] = source
     state = state_for(CryptoPatternEvidence.model_validate(raw))
     write_report_tree(state, "BTC-USD", tmp_path)

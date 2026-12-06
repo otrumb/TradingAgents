@@ -23,7 +23,7 @@ def current_state(monkeypatch) -> dict[str, str]:
             "run_date": date(2026, 1, 10),
             "analysis_date": None,
             "streams": [],
-            "catalog": {"total_count": 0, "dispositions": []},
+            "catalog": {},
         }
     )
     return {

@@ -1,11 +1,17 @@
 """Validated classic pattern artifacts and bounded evidence-only report text."""
 
+import json
+from collections import Counter
 from collections.abc import Mapping
 from datetime import date
 from html import escape
 from typing import Final
 
 from tradingagents.dataflows.crypto_models import ContextContractError
+from tradingagents.dataflows.crypto_pattern_legacy import (
+    LegacyPatternEvidence,
+    read_legacy_pattern_evidence,
+)
 from tradingagents.dataflows.crypto_pattern_models import (
     CryptoPatternEvidence,
     CryptoPatternSummary,
@@ -14,15 +20,42 @@ from tradingagents.dataflows.symbols import crypto_base
 from tradingagents.report_language import ReportLanguage, label, localized_labels
 
 MAX_EVENTS: Final = 18
+PatternEvidence = CryptoPatternEvidence | LegacyPatternEvidence
 
 
-def validate_patterns(state: Mapping[str, str]) -> CryptoPatternEvidence | None:
+def validate_patterns(state: Mapping[str, str]) -> PatternEvidence | None:
     """Reject incomplete, malformed, inconsistent or wrong-run pattern state."""
     raw = state.get("crypto_pattern_evidence")
     compact = state.get("crypto_pattern_report")
     if raw in (None, "") and compact in (None, ""):
         return None
-    if raw in (None, "") or compact in (None, ""):
+    if raw in (None, ""):
+        raise ContextContractError(field="pattern evidence/summary pair")
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise ContextContractError(field="pattern evidence JSON") from error
+    if not isinstance(payload, dict):
+        raise ContextContractError(field="pattern evidence object")
+    if payload.get("schema_version") == "2":
+        legacy = read_legacy_pattern_evidence(raw)
+        if compact:
+            old_summary = read_legacy_pattern_evidence(compact).payload
+            if any(
+                old_summary.get(key) != payload.get(key)
+                for key in ("asset", "run_date", "analysis_date", "catalog")
+            ):
+                raise ContextContractError(field="legacy pattern evidence/summary identity")
+        stored_date = payload.get("run_date") or payload.get("analysis_date")
+        if (
+            state.get("asset_type") != "crypto"
+            or payload.get("asset") != crypto_base(state.get("company_of_interest", ""))
+            or not state.get("trade_date")
+            or (stored_date is not None and stored_date != state["trade_date"])
+        ):
+            raise ContextContractError(field="pattern run identity/date")
+        return legacy
+    if compact in (None, ""):
         raise ContextContractError(field="pattern evidence/summary pair")
     evidence = CryptoPatternEvidence.model_validate_json(raw)
     summary = CryptoPatternSummary.model_validate_json(compact)
@@ -38,9 +71,9 @@ def validate_patterns(state: Mapping[str, str]) -> CryptoPatternEvidence | None:
     return evidence
 
 
-def pattern_sources(evidence: CryptoPatternEvidence | None) -> tuple[str, ...]:
+def pattern_sources(evidence: PatternEvidence | None) -> tuple[str, ...]:
     """Only observed Binance streams establish Binance source labels."""
-    if evidence is None:
+    if evidence is None or isinstance(evidence, LegacyPatternEvidence):
         return ()
     return tuple(
         sorted(
@@ -66,9 +99,31 @@ def _text(value: str) -> str:
     )
 
 
+def render_legacy_patterns(evidence: LegacyPatternEvidence, language: ReportLanguage) -> str:
+    """Keep historical counts under their original schema, without rescanning claims."""
+    catalog = evidence.payload["catalog"]
+    total = catalog.get("total_count") if isinstance(catalog, dict) else None
+    lines = [
+        label(
+            language,
+            "Evidence only: legacy schema-v2; not rescanned. Historical catalog counts are not schema-v3 scan coverage.",
+            "Chỉ là bằng chứng: legacy schema-v2; chưa quét lại (not rescanned). Số lượng danh mục cũ không phải phạm vi quét schema-v3.",
+        )
+    ]
+    if type(total) is int and total >= 0:
+        lines.append(f"- Legacy catalog: {total} total (classic-crypto-v1).")
+    lines.append(
+        label(
+            language,
+            "- Original evidence retained exactly in sidecar.",
+            "- Bằng chứng gốc được giữ nguyên trong sidecar.",
+        )
+    )
+    return "\n".join(lines)
+
+
 def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "en") -> str:
     """Render compact latest-bar evidence, never detector arrays or error payloads."""
-    counts = {row.disposition: row.count for row in summary.catalog.dispositions}
     lines = [
         label(
             language,
@@ -76,9 +131,8 @@ def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "e
             "Chỉ là bằng chứng: quan sát lịch sử đã kiểm chứng; không dự báo hoặc cho phép thực thi.",
         ),
         f"- Catalog: {summary.catalog.total_count} total; "
-        f"available {counts.get('available', 0)}; "
-        f"quarantined {counts.get('quarantined', 0)}; "
-        f"unsupported {counts.get('unsupported', 0)}.",
+        f"{summary.catalog.scannable_count} TA-Lib candlestick patterns scannable; "
+        f"{summary.catalog.catalog_only_count} chart patterns taxonomy-only.",
     ]
     conditions = {
         "ok": "none",
@@ -93,6 +147,11 @@ def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "e
             [
                 f"\n#### {row.asset} / {row.market} / {row.timeframe}",
                 f"- Status: {row.status}; bars {row.bar_count}; required {row.required_bars}.",
+                label(
+                    language,
+                    f"- Bar lifecycle: {row.bar_state}.",
+                    f"- Vòng đời nến: {row.bar_state}.",
+                ),
                 f"- Window: {row.first_bar_at} to {row.last_bar_at}.",
                 f"- Source: {provenance.source}; endpoint {_text(provenance.endpoint)}; "
                 f"retrieved {provenance.retrieved_at}.",
@@ -104,16 +163,24 @@ def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "e
         )
         if row.failure is not None:
             lines.append(f"- Source failure: {row.failure.kind}; detail retained in sidecar.")
-        if row.detector_errors:
+        coverage = row.scan_coverage
+        if coverage is None:
             lines.append(
-                f"- Detector errors: {min(len(row.detector_errors), 999)}"
-                f"{'+' if len(row.detector_errors) > 999 else ''}; details retained in sidecar."
+                label(language, "- Scan coverage: not scanned.", "- Phạm vi quét: chưa quét.")
             )
+        else:
+            lines.append(
+                label(language, "- Scan coverage: ", "- Phạm vi quét: ")
+                + f"detected {len(coverage.detected)}; absent {len(coverage.scanned_absent)}; errors {len(coverage.error)} (61 scannable)."
+            )
+            for error_type, count in sorted(
+                Counter(error.error_type for error in coverage.error).items()
+            ):
+                lines.append(f"- Detector errors: {_text(error_type)}: {count}.")
         latest = sorted(
             (event for event in row.latest_events if event.signal_at == row.last_bar_at),
             key=lambda event: (
                 event.pattern_id,
-                event.status,
                 event.signal_at,
                 event.observable_at,
             ),
@@ -122,9 +189,9 @@ def render_patterns(summary: CryptoPatternSummary, language: ReportLanguage = "e
             lines.append("- No certified latest-bar pattern evidence.")
         for event in latest[:MAX_EVENTS]:
             lines.append(
-                f"- Pattern {_text(event.pattern_id)}; status {event.status}; "
-                f"direction {event.direction}; signal {event.signal_at}; "
-                f"observable {event.observable_at}; anchor status {event.anchor_status}."
+                f"- Pattern {_text(event.pattern_id)}; direction {event.direction}; "
+                f"raw signal {event.raw_signal}; signal {event.signal_at}; "
+                f"observable {event.observable_at}."
             )
         if len(latest) > MAX_EVENTS:
             lines.append(f"- Additional latest events omitted: {len(latest) - MAX_EVENTS}.")
