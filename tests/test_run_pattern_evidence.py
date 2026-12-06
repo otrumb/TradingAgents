@@ -165,7 +165,7 @@ def test_run_reuses_finalized_objects_once(monkeypatch, graph, asset, historical
     assert full.analysis_date == spot.analysis_date
     assert full.run_date == date.fromisoformat(trade_date)
     assert compact == full.summary()
-    assert full.schema_version == "3"
+    assert full.schema_version == "4"
     assert (
         full.catalog.total_count,
         full.catalog.scannable_count,
