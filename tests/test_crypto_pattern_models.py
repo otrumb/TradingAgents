@@ -30,6 +30,8 @@ def event() -> PatternEvent:
         status="confirmed",
         direction="bullish",
         raw_signal=100,
+        output_encoding="bull_bear_sign",
+        directional_semantics="directional",
         confirmation_at=NOW - timedelta(days=1),
         signal_at=NOW - timedelta(days=1),
         observable_at=NOW,
@@ -50,12 +52,16 @@ def stream(event: PatternEvent) -> PatternStreamEvidence:
             runner_version="1",
             dependency_version="0.8.4",
             catalog_digest="sha256:fixture",
+            semantics_registry_version="fixture",
+            semantics_registry_digest="fixture",
+            chart_detector_version="native-double-turn-v1",
         ),
         bar_count=30,
         required_bars=20,
         first_bar_at=NOW - timedelta(days=30),
         last_bar_at=NOW - timedelta(days=1),
         events=(event,),
+        chart_coverage={"scanned_absent": ("chart.double_bottom", "chart.double_top")},
         scan_coverage={
             "detected": (event.pattern_id,),
             "scanned_absent": tuple(
@@ -213,6 +219,7 @@ def test_empty_stream_preserves_unavailability(stream: PatternStreamEvidence, st
             "events": (),
             "failure": failure,
             "scan_coverage": None,
+            "chart_coverage": None,
         }
     )
     assert parsed.events == ()

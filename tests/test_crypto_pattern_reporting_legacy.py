@@ -29,26 +29,31 @@ def legacy_state() -> dict[str, str]:
 
 @pytest.mark.parametrize("with_summary", [False, True])
 @pytest.mark.parametrize("language", ["English", "Vietnamese"])
+@pytest.mark.parametrize("version", ["2", "3"])
 def test_legacy_checkpoint_state_renders_without_rewriting_evidence(
-    tmp_path, with_summary, language
+    tmp_path, with_summary, language, version
 ):
     state = legacy_state()
+    archive = LEGACY
+    if version == "3":
+        archive = LEGACY.replace('"2"', '"3"').replace("classic-crypto-v1", "classic-crypto-v2")
+        state["crypto_pattern_evidence"] = archive
     if with_summary:
-        state["crypto_pattern_report"] = json.dumps(json.loads(LEGACY) | {"streams": []})
+        state["crypto_pattern_report"] = json.dumps(json.loads(archive) | {"streams": []})
     baseline = decision_summary(
         {k: v for k, v in state.items() if not k.startswith("crypto_pattern")}
     )
 
     write_report_tree(state, "BTC-USD", tmp_path, settings={"output_language": language})
 
-    assert (tmp_path / "evidence/crypto_patterns.json").read_bytes() == LEGACY.encode("utf-8")
+    assert (tmp_path / "evidence/crypto_patterns.json").read_bytes() == archive.encode("utf-8")
     assert isinstance(validate_patterns(state), LegacyPatternEvidence)
     assert decision_summary(state) == baseline
     assert observed_sources(state) == ""
     for name in ("6_patterns/patterns.md", "complete_report.md", "complete_report.html"):
         text = (tmp_path / name).read_text(encoding="utf-8")
-        assert "legacy schema-v2" in text and "not rescanned" in text
-        assert "300 total (classic-crypto-v1)" in text
+        assert f"legacy schema-v{version}" in text and "not rescanned" in text
+        assert f"300 total (classic-crypto-v{int(version) - 1})" in text
         assert "61 TA-Lib" not in text and "SECRET" not in text
         assert "chart.double_bottom" not in text
 
@@ -94,7 +99,7 @@ def test_v3_report_rejects_taxonomy_only_ids_in_scan_sets(tmp_path, group):
         )
     raw = json.dumps(
         {
-            "schema_version": "3",
+            "schema_version": "4",
             "asset": "BTC",
             "run_date": "2026-01-10",
             "catalog": {},

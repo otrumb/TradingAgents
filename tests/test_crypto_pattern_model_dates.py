@@ -61,6 +61,9 @@ def test_bars_after_historical_analysis_date_rejected(payload):
             "runner_version": "1",
             "dependency_version": "0.8.4",
             "catalog_digest": "sha256:fixture",
+            "semantics_registry_version": "fixture",
+            "semantics_registry_digest": "fixture",
+            "chart_detector_version": "native-double-turn-v1",
         },
     }
 
