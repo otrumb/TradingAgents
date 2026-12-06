@@ -269,9 +269,9 @@ class TestCheckpointSignature(unittest.TestCase):
         g.config = {"max_debate_rounds": 1, "max_risk_discuss_rounds": 1}
 
         current = g._run_signature("stock")
-        legacy = "|".join(token for token in current.split("|") if token != "patterns=talib-v3")
+        legacy = current.replace("patterns=classic-v4", "patterns=talib-v3")
 
-        self.assertIn("patterns=talib-v3", current)
+        self.assertIn("patterns=classic-v4", current)
         self.assertNotEqual(current, legacy)
 
 
