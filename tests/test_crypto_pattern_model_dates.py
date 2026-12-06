@@ -14,7 +14,7 @@ def payload():
     return {
         "asset": "BTC",
         "run_date": date(2026, 1, 10),
-        "catalog": {"total_count": 0, "dispositions": []},
+        "catalog": {},
         "streams": (),
     }
 
@@ -50,6 +50,7 @@ def test_bars_after_historical_analysis_date_rejected(payload):
         "market": "spot",
         "timeframe": "1d",
         "status": "insufficient_history",
+        "bar_state": "historical_confirmed",
         "bar_count": 1,
         "required_bars": 160,
         "first_bar_at": stamp,
@@ -58,7 +59,7 @@ def test_bars_after_historical_analysis_date_rejected(payload):
             "endpoint": "/api/v3/klines",
             "retrieved_at": stamp,
             "runner_version": "1",
-            "dependency_version": "1.2.2",
+            "dependency_version": "0.8.4",
             "catalog_digest": "sha256:fixture",
         },
     }

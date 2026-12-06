@@ -4,17 +4,20 @@ import pytest
 from pydantic import ValidationError
 
 from tradingagents.dataflows.crypto_models import SourceFailure
+from tradingagents.dataflows.crypto_pattern_catalog_v2 import load_pattern_catalog_v2
 from tradingagents.dataflows.crypto_pattern_models import (
     CryptoPatternEvidence,
     CryptoPatternSummary,
     PatternCatalogEvidence,
-    PatternCatalogStatus,
     PatternEvent,
     PatternProvenance,
     PatternStreamEvidence,
 )
 
 NOW = datetime(2026, 1, 10, tzinfo=UTC)
+IDS = tuple(
+    entry.id for entry in load_pattern_catalog_v2().entries if entry.implementation == "talib"
+)
 
 
 @pytest.fixture
@@ -23,11 +26,10 @@ def event() -> PatternEvent:
         asset="BTC",
         market="spot",
         timeframe="1d",
-        pattern_id="double_bottom",
+        pattern_id="candles.CDLENGULFING",
         status="confirmed",
-        anchor_status="available",
-        pivot_at=NOW - timedelta(days=3),
-        extreme_at=NOW - timedelta(days=2),
+        direction="bullish",
+        raw_signal=100,
         confirmation_at=NOW - timedelta(days=1),
         signal_at=NOW - timedelta(days=1),
         observable_at=NOW,
@@ -41,11 +43,12 @@ def stream(event: PatternEvent) -> PatternStreamEvidence:
         market="spot",
         timeframe="1d",
         status="ok",
+        bar_state="realtime_confirmed",
         provenance=PatternProvenance(
             endpoint="/api/v3/klines",
             retrieved_at=NOW,
             runner_version="1",
-            dependency_version="0.1",
+            dependency_version="0.8.4",
             catalog_digest="sha256:fixture",
         ),
         bar_count=30,
@@ -53,6 +56,12 @@ def stream(event: PatternEvent) -> PatternStreamEvidence:
         first_bar_at=NOW - timedelta(days=30),
         last_bar_at=NOW - timedelta(days=1),
         events=(event,),
+        scan_coverage={
+            "detected": (event.pattern_id,),
+            "scanned_absent": tuple(
+                pattern_id for pattern_id in IDS if pattern_id != event.pattern_id
+            ),
+        },
     )
 
 
@@ -62,15 +71,7 @@ def evidence(stream: PatternStreamEvidence) -> CryptoPatternEvidence:
         asset="BTC",
         streams=(stream,),
         run_date=NOW.date(),
-        catalog=PatternCatalogEvidence.model_validate(
-            {
-                "total_count": 3,
-                "dispositions": [
-                    {"disposition": "available", "count": 2},
-                    {"disposition": "quarantined", "count": 1},
-                ],
-            }
-        ),
+        catalog=PatternCatalogEvidence(),
     )
 
 
@@ -80,7 +81,7 @@ def test_full_and_compact_json_roundtrip(evidence: CryptoPatternEvidence) -> Non
     assert restored == evidence
     assert CryptoPatternSummary.model_validate_json(compact.model_dump_json()) == compact
     assert compact.streams[0].provenance.catalog_digest == "sha256:fixture"
-    assert compact.catalog.total_count == 3
+    assert compact.catalog.total_count == 136
     assert compact.run_date == NOW.date()
 
 
@@ -135,7 +136,7 @@ def test_aware_offsets_normalize_to_utc_and_naive_rejected(event: PatternEvent) 
         {"observable_at": NOW - timedelta(days=2)},
         {"pivot_at": NOW},
         {"extreme_at": NOW - timedelta(days=4)},
-        {"extreme_at": None},
+        {"extreme_at": NOW - timedelta(days=2)},
         {"anchor_status": "provider_not_exposed"},
     ],
 )
@@ -145,40 +146,18 @@ def test_invalid_event_timing_or_anchors_rejected(event: PatternEvent, patch: di
 
 
 @pytest.mark.parametrize("status", ["forming", "failed"])
-@pytest.mark.parametrize(
-    "anchor_status,pivot", [("not_applicable", None), ("provider_not_exposed", None)]
-)
-def test_nullable_anchors_and_unconfirmed_lifecycle(
-    event: PatternEvent, status: str, anchor_status: str, pivot: datetime | None
-) -> None:
-    parsed = PatternEvent.model_validate(
-        event.model_dump()
-        | {
-            "status": status,
-            "anchor_status": anchor_status,
-            "pivot_at": pivot,
-            "extreme_at": None,
-            "confirmation_at": None,
-        }
-    )
-    assert parsed.pivot_at == pivot
-    assert parsed.confirmation_at is None
+def test_unconfirmed_lifecycle_rejected(event: PatternEvent, status: str) -> None:
+    with pytest.raises(ValidationError):
+        PatternEvent.model_validate(event.model_dump() | {"status": status})
 
 
-def test_catalog_status_injection_rejects_unknown_or_unsupported_status(
-    event: PatternEvent,
-) -> None:
-    policy = PatternCatalogStatus(pattern_id=event.pattern_id, statuses=("forming",))
-    with pytest.raises(ValidationError, match="catalog status"):
-        PatternEvent.model_validate(event.model_dump(), context={"catalog_statuses": (policy,)})
-    with pytest.raises(ValidationError, match="catalog status"):
-        PatternEvent.model_validate(event.model_dump(), context={"catalog_statuses": ()})
-    accepted = PatternCatalogStatus(pattern_id=event.pattern_id, statuses=("confirmed",))
-    assert (
-        PatternEvent.model_validate_json(
-            event.model_dump_json(), context={"catalog_statuses": (accepted,)}
-        )
-        == event
+def test_dedupe_identity_excludes_fixed_status_and_observation(event: PatternEvent) -> None:
+    assert event.dedupe_key == (
+        event.asset,
+        event.market,
+        event.timeframe,
+        event.pattern_id,
+        event.signal_at,
     )
 
 
@@ -233,6 +212,7 @@ def test_empty_stream_preserves_unavailability(stream: PatternStreamEvidence, st
             "last_bar_at": None,
             "events": (),
             "failure": failure,
+            "scan_coverage": None,
         }
     )
     assert parsed.events == ()
@@ -269,12 +249,8 @@ def test_evidence_only_boundary_rejects_extras(evidence: CryptoPatternEvidence, 
 
 
 @pytest.mark.parametrize(
-    "dispositions",
-    [
-        [{"disposition": "available", "count": 2}],
-        [{"disposition": "available", "count": 1}, {"disposition": "available", "count": 2}],
-    ],
+    "field,value", [("total_count", 135), ("scannable_count", 60), ("catalog_only_count", 76)]
 )
-def test_catalog_counts_and_duplicate_dispositions_rejected(dispositions: list) -> None:
-    with pytest.raises(ValidationError, match="counts/dispositions"):
-        PatternCatalogEvidence.model_validate({"total_count": 3, "dispositions": dispositions})
+def test_catalog_capability_counts_rejected(field: str, value: int) -> None:
+    with pytest.raises(ValidationError):
+        PatternCatalogEvidence.model_validate({field: value})
