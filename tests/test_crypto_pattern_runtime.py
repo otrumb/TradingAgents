@@ -16,6 +16,7 @@ from tradingagents.dataflows.crypto_pattern_catalog_v2 import load_pattern_catal
 from tradingagents.dataflows.crypto_pattern_inputs import OHLCInputs, execute_talib, owned_fixture
 from tradingagents.dataflows.crypto_pattern_models import PatternStreamKey
 from tradingagents.dataflows.crypto_pattern_runtime import ClosedPatternStream, evaluate_stream
+from tradingagents.dataflows.crypto_pattern_semantics import load_pattern_semantics
 from tradingagents.dataflows.crypto_watch_models import WatchCandle
 
 END = datetime(2026, 1, 1, tzinfo=UTC)
@@ -67,6 +68,7 @@ def test_ineligible_stream_never_calls_detector(
 ):
     for name in talib.get_function_groups()["Pattern Recognition"]:
         monkeypatch.setattr(talib, name, forbid)
+    monkeypatch.setattr("tradingagents.dataflows.crypto_chart_runtime.detect_double_turns", forbid)
     candles = closed.candles[:length]
     if missing:
         candles = candles[:80] + candles[81:]
@@ -96,9 +98,14 @@ def test_all_61_run_once_with_owned_ohlc_and_default_args(closed, monkeypatch):
     assert result.status == "ok"
     coverage = result.scan_coverage
     assert coverage.error == ()
-    assert all(event.pattern_id.startswith("candles.CDL") for event in result.events)
+    assert set(result.chart_coverage.detected + result.chart_coverage.scanned_absent) == {
+        "chart.double_top",
+        "chart.double_bottom",
+    }
     assert set(coverage.detected + coverage.scanned_absent) == {f"candles.{name}" for name in calls}
     for event in result.events:
+        if event.event_type != "talib":
+            continue
         expected = int(
             getattr(talib, event.pattern_id.removeprefix("candles."))(
                 *(
@@ -111,7 +118,12 @@ def test_all_61_run_once_with_owned_ohlc_and_default_args(closed, monkeypatch):
         assert event.status == "confirmed"
         assert event.signal_at == event.confirmation_at == closed.candles[-1].close_time
         assert event.observable_at == closed.observed_at
-        assert event.direction == ("bullish" if expected > 0 else "bearish")
+        reviewed = load_pattern_semantics().by_function[event.pattern_id.removeprefix("candles.")]
+        assert event.direction == (
+            ("bullish" if expected > 0 else "bearish")
+            if reviewed.directional_semantics == "directional"
+            else None
+        )
 
 
 @pytest.mark.parametrize("raw", [-200, -100, -1, 1, 100, 200])
@@ -127,7 +139,7 @@ def test_exact_signed_magnitude_and_latest_only(closed, monkeypatch, raw):
     assert len(events) == 1
     assert events[0].raw_signal == raw
     assert events[0].signal_at == closed.candles[-1].close_time
-    assert events[0].direction == ("bullish" if raw > 0 else "bearish")
+    assert events[0].direction is None
 
 
 @pytest.mark.parametrize("invalid", ["exception", "list", "length", "float", "bool", "matrix"])

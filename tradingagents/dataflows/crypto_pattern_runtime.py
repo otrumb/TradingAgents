@@ -9,8 +9,12 @@ from importlib.resources import files
 
 import numpy as np
 
+from .crypto_chart_models import CHART_DETECTOR_VERSION
+from .crypto_chart_runtime import evaluate_charts
+from .crypto_double_turn import DoubleTurnInput
 from .crypto_models import Asset, ContextContractError, SourceFailure
 from .crypto_pattern_catalog_v2 import load_pattern_catalog_v2
+from .crypto_pattern_events import PatternEvidenceEvent
 from .crypto_pattern_inputs import OHLCInputs, execute_talib
 from .crypto_pattern_models import (
     BarState,
@@ -23,6 +27,7 @@ from .crypto_pattern_models import (
     PatternStreamEvidence,
     PatternStreamKey,
 )
+from .crypto_pattern_semantics import load_pattern_semantics
 from .crypto_spot_models import CompletedDailyCandle, SpotPriceContext
 from .crypto_watch_models import DURATIONS, WatchCandle, WatchSeries, WatchSnapshot
 
@@ -41,6 +46,8 @@ def evaluate_stream(stream: ClosedPatternStream) -> PatternStreamEvidence:
     """Isolate dependency failures per detector, retaining successful sibling evidence."""
     catalog = load_pattern_catalog_v2()
     entries = tuple(row for row in catalog.entries if row.implementation == "talib")
+    semantics = load_pattern_semantics()
+    by_function = semantics.by_function
     required = 160
     candles = stream.candles
     if any(stream.observed_at < candle.close_time for candle in candles):
@@ -58,15 +65,19 @@ def evaluate_stream(stream: ClosedPatternStream) -> PatternStreamEvidence:
     provenance = PatternProvenance(
         endpoint=stream.endpoint,
         retrieved_at=stream.observed_at,
-        runner_version="talib-finalized-v3",
+        runner_version="classic-finalized-v4",
         dependency_version=catalog.package_version,
         catalog_digest="sha256:" + hashlib.sha256(canonical).hexdigest(),
+        semantics_registry_version=semantics.version,
+        semantics_registry_digest="sha256:" + semantics.digest,
+        chart_detector_version=CHART_DETECTOR_VERSION,
     )
     status = "ok"
-    events: list[PatternEvent] = []
+    events: list[PatternEvidenceEvent] = []
     errors: list[PatternScanError] = []
     absent: list[str] = []
     coverage = None
+    chart_coverage = None
     if stream.failure is not None or not candles:
         status = "unavailable"
     elif any(
@@ -97,11 +108,16 @@ def evaluate_stream(stream: ClosedPatternStream) -> PatternStreamEvidence:
                 absent.append(entry.id)
                 continue
             signal = candles[-1].close_time
+            reviewed = by_function[entry.function_name]
             events.append(
                 PatternEvent(
                     **stream.key.model_dump(),
                     pattern_id=entry.id,
-                    direction="bullish" if raw > 0 else "bearish",
+                    direction=("bullish" if raw > 0 else "bearish")
+                    if reviewed.directional_semantics == "directional"
+                    else None,
+                    output_encoding=reviewed.output_encoding,
+                    directional_semantics=reviewed.directional_semantics,
                     raw_signal=raw,
                     signal_at=signal,
                     confirmation_at=signal,
@@ -116,7 +132,13 @@ def evaluate_stream(stream: ClosedPatternStream) -> PatternStreamEvidence:
             },
             context={"scanner_ids": tuple(entry.id for entry in entries)},
         )
-        if errors:
+        chart_events, chart_coverage = evaluate_charts(
+            DoubleTurnInput(stream.key.timeframe, candles, candles[-1].close_time),
+            stream.key,
+            stream.observed_at,
+        )
+        events.extend(chart_events)
+        if errors or chart_coverage.error:
             status = "execution_error"
     return PatternStreamEvidence(
         **stream.key.model_dump(),
@@ -130,6 +152,7 @@ def evaluate_stream(stream: ClosedPatternStream) -> PatternStreamEvidence:
         events=tuple(events),
         failure=stream.failure,
         scan_coverage=coverage,
+        chart_coverage=chart_coverage,
     )
 
 
