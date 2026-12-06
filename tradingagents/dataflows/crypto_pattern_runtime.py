@@ -1,22 +1,25 @@
 """Classic evidence from already finalized public streams; no fetching or trading actions."""
 
-from dataclasses import dataclass
+import hashlib
+import json
+import re
+from dataclasses import dataclass, replace
 from datetime import date, datetime
-from typing import assert_never
+from importlib.resources import files
 
 import numpy as np
 
 from .crypto_models import Asset, ContextContractError, SourceFailure
-from .crypto_pattern_catalog import CallableDescriptor, load_pattern_catalog
-from .crypto_pattern_certification import load_certification
-from .crypto_pattern_inputs import PatternInputs, execute, structural_reason
+from .crypto_pattern_catalog_v2 import load_pattern_catalog_v2
+from .crypto_pattern_inputs import OHLCInputs, execute_talib
 from .crypto_pattern_models import (
+    BarState,
     CryptoPatternEvidence,
-    PatternCatalogDisposition,
     PatternCatalogEvidence,
     PatternEvent,
     PatternProvenance,
-    PatternStatus,
+    PatternScanCoverage,
+    PatternScanError,
     PatternStreamEvidence,
     PatternStreamKey,
 )
@@ -31,89 +34,39 @@ class ClosedPatternStream:
     observed_at: datetime
     endpoint: str
     failure: SourceFailure | None = None
-
-
-def _events(
-    descriptor: CallableDescriptor, stream: ClosedPatternStream
-) -> tuple[PatternEvent, ...]:
-    candles = stream.candles
-    inputs = PatternInputs(
-        *(
-            np.array([float(getattr(c, field)) for c in candles])
-            for field in ("open", "high", "low", "close", "volume")
-        )
-    )
-    latest: dict[tuple[datetime, str], PatternEvent] = {}
-    for mode in descriptor.entry.modes:
-        output = execute(descriptor, inputs, mode)
-        reason = structural_reason(output, len(candles))
-        if reason:
-            raise ContextContractError(field=reason)
-        if not output[-1]:
-            continue
-        index = len(candles) - 1
-        raw = int(output[index])
-        match descriptor.entry.direction:
-            case "bullish":
-                if raw != 1:
-                    raise ContextContractError(field="bullish detector sign")
-                direction = "bullish"
-            case "bearish":
-                if raw != -1:
-                    raise ContextContractError(field="bearish detector sign")
-                direction = "bearish"
-            case "bidirectional":
-                direction = "bullish" if raw > 0 else "bearish"
-            case "non_directional":
-                direction = "non_directional"
-            case unreachable:
-                assert_never(unreachable)
-        status: PatternStatus = "forming" if mode == "forming" else "confirmed"
-        if descriptor.entry.name.startswith("busted_"):
-            status = "failed"
-        signal = candles[index].close_time
-        event = PatternEvent(
-            **stream.key.model_dump(),
-            pattern_id=descriptor.entry.id,
-            status=status,
-            direction=direction,
-            raw_signal=raw,
-            anchor_status="provider_not_exposed",
-            signal_at=signal,
-            observable_at=stream.observed_at,
-            confirmation_at=signal if status == "confirmed" else None,
-        )
-        key = (signal, descriptor.entry.id)
-        previous = latest.get(key)
-        precedence = {"forming": 0, "confirmed": 1, "failed": 2}
-        if previous is None or precedence[event.status] > precedence[previous.status]:
-            latest[key] = event
-    if not latest:
-        return ()
-    newest = max(event.signal_at for event in latest.values())
-    return tuple(event for event in latest.values() if event.signal_at == newest)
+    bar_state: BarState = "realtime_confirmed"
 
 
 def evaluate_stream(stream: ClosedPatternStream) -> PatternStreamEvidence:
     """Isolate dependency failures per detector, retaining successful sibling evidence."""
-    report = load_certification()
-    descriptors = load_pattern_catalog().callable_descriptors()
-    required = max(
-        (row.required_bars for row in report.entries if row.status == "available"), default=160
-    )
+    catalog = load_pattern_catalog_v2()
+    entries = tuple(row for row in catalog.entries if row.implementation == "talib")
+    required = 160
     candles = stream.candles
-    if candles and stream.observed_at < candles[-1].close_time:
+    if any(stream.observed_at < candle.close_time for candle in candles):
         raise ContextContractError(field="pattern observation before close")
+    canonical = json.dumps(
+        json.loads(
+            files(__package__)
+            .joinpath("catalogs/classic-crypto-v2.json")
+            .read_text(encoding="utf-8")
+        ),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("utf-8")
     provenance = PatternProvenance(
         endpoint=stream.endpoint,
         retrieved_at=stream.observed_at,
-        runner_version="bounded-causal-v1",
-        dependency_version=report.package_version,
-        catalog_digest=report.digest,
+        runner_version="talib-finalized-v3",
+        dependency_version=catalog.package_version,
+        catalog_digest="sha256:" + hashlib.sha256(canonical).hexdigest(),
     )
     status = "ok"
     events: list[PatternEvent] = []
-    errors: list[str] = []
+    errors: list[PatternScanError] = []
+    absent: list[str] = []
+    coverage = None
     if stream.failure is not None or not candles:
         status = "unavailable"
     elif any(
@@ -124,17 +77,51 @@ def evaluate_stream(stream: ClosedPatternStream) -> PatternStreamEvidence:
     elif len(candles) < required:
         status = "insufficient_history"
     else:
-        for descriptor in descriptors:
+        inputs = OHLCInputs(
+            *(
+                np.array([float(getattr(c, field)) for c in candles], dtype=np.float64)
+                for field in ("open", "high", "low", "close")
+            )
+        )
+        for entry in entries:
             try:
-                events.extend(_events(descriptor, stream))
+                raw = execute_talib(entry, inputs)
             except Exception as exc:
-                # Dependency boundary: keep failure local and visible, never abort sibling streams.
-                errors.append(f"{descriptor.entry.id}:{type(exc).__name__}:{exc}")
+                # Only the dependency boundary is isolated; never retain exception messages.
+                error_type = re.sub(r"[^A-Za-z0-9_]", "_", type(exc).__name__)[:128]
+                if not error_type or not error_type[0].isascii() or not error_type[0].isalpha():
+                    error_type = "DetectorError"
+                errors.append(PatternScanError(pattern_id=entry.id, error_type=error_type))
+                continue
+            if raw == 0:
+                absent.append(entry.id)
+                continue
+            signal = candles[-1].close_time
+            events.append(
+                PatternEvent(
+                    **stream.key.model_dump(),
+                    pattern_id=entry.id,
+                    direction="bullish" if raw > 0 else "bearish",
+                    raw_signal=raw,
+                    signal_at=signal,
+                    confirmation_at=signal,
+                    observable_at=stream.observed_at,
+                )
+            )
+        coverage = PatternScanCoverage.model_validate(
+            {
+                "detected": tuple(event.pattern_id for event in events),
+                "scanned_absent": tuple(absent),
+                "error": tuple(errors),
+            },
+            context={"scanner_ids": tuple(entry.id for entry in entries)},
+        )
         if errors:
             status = "execution_error"
     return PatternStreamEvidence(
         **stream.key.model_dump(),
         status=status,
+        bar_state=stream.bar_state,
         provenance=provenance,
         bar_count=len(candles),
         required_bars=required,
@@ -142,7 +129,7 @@ def evaluate_stream(stream: ClosedPatternStream) -> PatternStreamEvidence:
         last_bar_at=candles[-1].close_time if candles else None,
         events=tuple(events),
         failure=stream.failure,
-        detector_errors=tuple(errors),
+        scan_coverage=coverage,
     )
 
 
@@ -153,6 +140,7 @@ def spot_stream(context: SpotPriceContext, observed_at: datetime) -> ClosedPatte
         observed_at,
         "/api/v3/klines",
         context.daily_failure,
+        "historical_confirmed" if context.analysis_date is not None else "realtime_confirmed",
     )
 
 
@@ -182,17 +170,13 @@ def classic_pattern_evidence(
             watch_stream(watch.asset, series, watch.observable_at or observed_at)
             for series in watch.series
         )
-    counts = load_certification().counts()
+    bar_state: BarState = (
+        "historical_confirmed" if spot.analysis_date is not None else "realtime_confirmed"
+    )
     return CryptoPatternEvidence(
         asset=spot.asset,
         run_date=run_date,
         analysis_date=spot.analysis_date,
-        catalog=PatternCatalogEvidence(
-            total_count=sum(counts.values()),
-            dispositions=tuple(
-                PatternCatalogDisposition(disposition=status, count=counts[status])
-                for status in ("available", "quarantined", "unsupported")
-            ),
-        ),
-        streams=tuple(evaluate_stream(stream) for stream in streams),
+        catalog=PatternCatalogEvidence(),
+        streams=tuple(evaluate_stream(replace(stream, bar_state=bar_state)) for stream in streams),
     )

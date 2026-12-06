@@ -1,23 +1,22 @@
+import hashlib
+import json
+import socket
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from importlib.resources import files
 
 import numpy as np
 import pytest
-import ta_patterns as tap
+import talib
 
-from tradingagents.dataflows.crypto_pattern_catalog import CallableDescriptor, load_pattern_catalog
-from tradingagents.dataflows.crypto_pattern_inputs import owned_fixture
+from tradingagents.dataflows.crypto_models import ContextContractError, SourceFailure
+from tradingagents.dataflows.crypto_pattern_catalog_v2 import load_pattern_catalog_v2
+from tradingagents.dataflows.crypto_pattern_inputs import OHLCInputs, execute_talib, owned_fixture
 from tradingagents.dataflows.crypto_pattern_models import PatternStreamKey
-from tradingagents.dataflows.crypto_pattern_runtime import (
-    ClosedPatternStream,
-    _events,
-    classic_pattern_evidence,
-    evaluate_stream,
-    watch_stream,
-)
-from tradingagents.dataflows.crypto_spot_models import CompletedDailyCandle, SpotPriceContext
-from tradingagents.dataflows.crypto_watch_models import WatchCandle, WatchSeries, WatchSnapshot
+from tradingagents.dataflows.crypto_pattern_runtime import ClosedPatternStream, evaluate_stream
+from tradingagents.dataflows.crypto_watch_models import WatchCandle
 
 END = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -45,129 +44,177 @@ def closed():
     )
 
 
+def forbid(*args, **kwargs):
+    pytest.fail("Forbidden detector or network execution")
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    monkeypatch.setattr(socket.socket, "connect", forbid)
+
+
 @pytest.mark.parametrize(
-    "length,missing,status",
+    "length,missing,failure,status",
     [
-        (160, True, "missing_bars"),
-        (20, False, "insufficient_history"),
-        (0, False, "unavailable"),
+        (160, True, None, "missing_bars"),
+        (20, False, None, "insufficient_history"),
+        (0, False, None, "unavailable"),
+        (160, False, SourceFailure(kind="transport", detail="offline"), "unavailable"),
     ],
 )
-def test_ineligible_stream_never_calls_detector(closed, monkeypatch, length, missing, status):
-    def forbidden(*args):
-        pytest.fail("ineligible stream executed detector")
-
-    monkeypatch.setattr(tap, "doji", forbidden)
+def test_ineligible_stream_never_calls_detector(
+    closed, monkeypatch, length, missing, failure, status
+):
+    for name in talib.get_function_groups()["Pattern Recognition"]:
+        monkeypatch.setattr(talib, name, forbid)
     candles = closed.candles[:length]
     if missing:
         candles = candles[:80] + candles[81:]
-    result = evaluate_stream(replace(closed, candles=candles))
-    assert result.status == status
-    assert result.events == ()
+    result = evaluate_stream(replace(closed, candles=candles, failure=failure))
+    assert (result.status, result.events, result.scan_coverage) == (status, (), None)
 
 
-def test_signed_events_timing_anchor_and_alias_identity(closed):
+def test_all_61_run_once_with_owned_ohlc_and_default_args(closed, monkeypatch):
+    calls = Counter()
+    for name in talib.get_function_groups()["Pattern Recognition"]:
+        detector = getattr(talib, name)
+
+        def wrapped(*args, _name=name, _detector=detector, **kwargs):
+            calls[_name] += 1
+            assert len(args) == 4 and kwargs == {}
+            assert all(
+                a.dtype == np.float64 and a.flags.c_contiguous and a.flags.owndata for a in args
+            )
+            output = _detector(*args)
+            for a in args:
+                a[:] = 0
+            return output
+
+        monkeypatch.setattr(talib, name, wrapped)
     result = evaluate_stream(closed)
+    assert calls == Counter(dict.fromkeys(talib.get_function_groups()["Pattern Recognition"], 1))
     assert result.status == "ok"
-    assert result.events
-    assert len({event.pattern_id for event in result.events}) == len(result.events)
-    assert all(event.pattern_id != "chart.three_dc" for event in result.events)
+    coverage = result.scan_coverage
+    assert coverage.error == ()
+    assert all(event.pattern_id.startswith("candles.CDL") for event in result.events)
+    assert set(coverage.detected + coverage.scanned_absent) == {f"candles.{name}" for name in calls}
     for event in result.events:
-        assert event.signal_at == closed.candles[-1].close_time
-        assert event.signal_at == event.confirmation_at
-        assert event.observable_at == closed.observed_at >= event.signal_at
-        assert event.anchor_status == "provider_not_exposed"
-        assert event.pivot_at is event.extreme_at is None
-        if event.pattern_id in {"candles.doji", "chart.inside_day", "chart.three_day_compression"}:
-            assert event.direction == "non_directional"
-        if event.pattern_id == "candles.black_candle":
-            assert event.direction == "bearish" and event.raw_signal == -1
-
-
-def test_detector_failure_keeps_sibling_events_and_streams(closed, monkeypatch):
-    def broken(*args):
-        raise RuntimeError("fixture dependency failure")
-
-    monkeypatch.setattr(tap, "doji", broken)
-    failed = evaluate_stream(closed)
-    independent = evaluate_stream(replace(closed, candles=()))
-    assert failed.status == "execution_error"
-    assert failed.detector_errors == ("candles.doji:RuntimeError:fixture dependency failure",)
-    assert any(event.pattern_id == "candles.white_candle" for event in failed.events)
-    assert independent.status == "unavailable"
-
-
-def test_same_bar_confirmed_over_forming_and_busted_failure(closed):
-    entry = next(row for row in load_pattern_catalog().entries if row.id == "chart.inside_day")
-
-    def signal(*args, **kwargs):
-        result = np.zeros(len(args[0]), dtype=np.int8)
-        result[-1] = 1
-        return result
-
-    descriptor = CallableDescriptor(replace(entry, modes=("confirmed", "forming")), signal)
-    events = _events(descriptor, closed)
-    assert len(events) == 1 and events[0].status == "confirmed"
-    forming = _events(replace(descriptor, entry=replace(entry, modes=("forming",))), closed)
-    assert forming[0].confirmation_at is None and forming[0].status == "forming"
-    busted = _events(replace(descriptor, entry=replace(entry, name="busted_double_top")), closed)
-    assert busted[0].status == "failed" and busted[0].confirmation_at is None
-
-
-def test_existing_spot_and_watch_models_run_without_refetch(closed):
-    candles = tuple(
-        CompletedDailyCandle(
-            **c.model_dump(exclude={"interval"}),
-            asset="BTC",
-            symbol="BTCUSDT",
-            retrieved_at=closed.observed_at,
-            server_time=END + timedelta(seconds=5),
-            cutoff=END,
+        expected = int(
+            getattr(talib, event.pattern_id.removeprefix("candles."))(
+                *(
+                    np.array([float(getattr(c, field)) for c in closed.candles])
+                    for field in ("open", "high", "low", "close")
+                )
+            )[-1]
         )
-        for c in closed.candles
-    )
-    spot = SpotPriceContext(asset="BTC", daily_candles=candles)
-    snapshot = WatchSnapshot(
-        asset="BTC",
-        symbol="BTCUSDT",
-        cutoff=END,
-        observable_at=closed.observed_at,
-        server_time=None,
-        as_of=END,
-        series=(
-            WatchSeries(interval="1d", candles=closed.candles),
-            WatchSeries(interval="4h"),
-            WatchSeries(interval="1h"),
-        ),
-    )
-    result = classic_pattern_evidence(spot, snapshot, closed.observed_at, run_date=END.date())
-    assert [stream.status for stream in result.streams] == [
-        "ok",
-        "ok",
-        "unavailable",
-        "unavailable",
+        assert event.raw_signal == expected
+        assert event.status == "confirmed"
+        assert event.signal_at == event.confirmation_at == closed.candles[-1].close_time
+        assert event.observable_at == closed.observed_at
+        assert event.direction == ("bullish" if expected > 0 else "bearish")
+
+
+@pytest.mark.parametrize("raw", [-200, -100, -1, 1, 100, 200])
+def test_exact_signed_magnitude_and_latest_only(closed, monkeypatch, raw):
+    def signal(*args):
+        output = np.full(len(args[0]), -raw, dtype=np.int64)
+        output[-1] = raw
+        return output
+
+    monkeypatch.setattr(talib, "CDLDOJI", signal)
+    result = evaluate_stream(closed)
+    events = [event for event in result.events if event.pattern_id == "candles.CDLDOJI"]
+    assert len(events) == 1
+    assert events[0].raw_signal == raw
+    assert events[0].signal_at == closed.candles[-1].close_time
+    assert events[0].direction == ("bullish" if raw > 0 else "bearish")
+
+
+@pytest.mark.parametrize("invalid", ["exception", "list", "length", "float", "bool", "matrix"])
+def test_partition_preserves_siblings_and_hides_error_messages(closed, monkeypatch, invalid):
+    def broken(*args):
+        match invalid:
+            case "exception":
+                raise RuntimeError("SECRET dependency message")
+            case "list":
+                return [0] * len(args[0])
+            case "length":
+                return np.zeros(1, dtype=np.int32)
+            case "float":
+                return np.zeros(len(args[0]), dtype=float)
+            case "bool":
+                return np.zeros(len(args[0]), dtype=bool)
+            case "matrix":
+                return np.zeros((len(args[0]), 1), dtype=np.int32)
+
+    def absent(*args):
+        output = np.ones(len(args[0]), dtype=np.int32)
+        output[-1] = 0
+        return output
+
+    def detected(*args):
+        return np.full(len(args[0]), -200, dtype=np.int32)
+
+    monkeypatch.setattr(talib, "CDLDOJI", broken)
+    monkeypatch.setattr(talib, "CDLHAMMER", absent)
+    monkeypatch.setattr(talib, "CDLENGULFING", detected)
+    result = evaluate_stream(closed)
+    assert result.status == "execution_error"
+    coverage = result.scan_coverage
+    assert [(error.pattern_id, error.error_type) for error in coverage.error] == [
+        ("candles.CDLDOJI", "RuntimeError" if invalid == "exception" else "ContextContractError")
     ]
-    assert result.catalog.total_count == 300
-    assert all("candles" not in row for row in result.model_dump()["streams"])
-    assert watch_stream("BTC", snapshot.series[0], closed.observed_at).candles == closed.candles
+    assert "candles.CDLHAMMER" in coverage.scanned_absent
+    assert "candles.CDLENGULFING" in coverage.detected
+    assert len(coverage.detected + coverage.scanned_absent) == 60
+    assert "SECRET" not in result.model_dump_json()
+    assert evaluate_stream(replace(closed, candles=())).status == "unavailable"
 
 
-@pytest.mark.parametrize(
-    "bar,pattern_id,direction,sign",
-    [
-        ((104, 105, 98, 100), "candles.black_candle", "bearish", -1),
-        ((100, 104, 99, 103), "candles.white_candle", "bullish", 1),
-        ((102, 103, 101, 102), "candles.doji", "non_directional", 1),
-    ],
-)
-def test_latest_positive_sign_uses_catalog_direction(closed, bar, pattern_id, direction, sign):
-    last = WatchCandle.model_validate(
-        closed.candles[-1].model_dump()
-        | {
-            field: Decimal(value)
-            for field, value in zip(("open", "high", "low", "close"), bar, strict=True)
-        }
+@pytest.mark.parametrize("index", [0, -1])
+def test_rejects_any_unclosed_candle_before_detector_execution(closed, monkeypatch, index):
+    for name in talib.get_function_groups()["Pattern Recognition"]:
+        monkeypatch.setattr(talib, name, forbid)
+    candles = list(closed.candles)
+    candles[index] = candles[index].model_copy(
+        update={"close_time": closed.observed_at + timedelta(seconds=1)}
     )
-    result = evaluate_stream(replace(closed, candles=closed.candles[:-1] + (last,)))
-    event = next(event for event in result.events if event.pattern_id == pattern_id)
-    assert (event.direction, event.raw_signal) == (direction, sign)
+    with pytest.raises(ContextContractError, match="pattern observation before close"):
+        evaluate_stream(replace(closed, candles=tuple(candles)))
+
+
+def test_observation_before_final_close_rejected(closed):
+    with pytest.raises(ContextContractError, match="pattern observation before close"):
+        evaluate_stream(
+            replace(closed, observed_at=closed.candles[-1].close_time - timedelta(microseconds=1))
+        )
+
+
+def test_all_real_detectors_ignore_changed_future_suffix():
+    data = owned_fixture()
+    prefix = OHLCInputs(*(getattr(data, field)[:128] for field in ("open", "high", "low", "close")))
+    for entry in load_pattern_catalog_v2().entries:
+        if entry.implementation != "talib":
+            continue
+        expected = execute_talib(entry, prefix)
+        detector = getattr(talib, entry.function_name)
+        for factor in (1, 7):
+            arrays = tuple(
+                np.concatenate((getattr(prefix, field), getattr(data, field)[128:] * factor))
+                for field in ("open", "high", "low", "close")
+            )
+            assert int(detector(*arrays)[127]) == expected
+
+
+def test_provenance_hashes_canonical_v2_catalog(closed):
+    payload = json.loads(
+        files("tradingagents.dataflows")
+        .joinpath("catalogs/classic-crypto-v2.json")
+        .read_text(encoding="utf-8")
+    )
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    ).encode()
+    result = evaluate_stream(closed)
+    assert result.provenance.dependency_version == "0.8.4"
+    assert result.provenance.catalog_digest == "sha256:" + hashlib.sha256(canonical).hexdigest()
