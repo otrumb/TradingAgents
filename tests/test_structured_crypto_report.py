@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from tests.test_crypto_pattern_reporting import evidence as evidence, state_for
+from tests.test_crypto_pattern_reporting import IDS, evidence as evidence, state_for
 from tests.test_crypto_relative import evidence as relative_prices
 from tests.test_run_decisions import snapshot
 from tradingagents.dataflows.crypto_derivatives_models import DerivativesHistory
@@ -93,7 +93,7 @@ def test_every_agent_prose_field_excluded_while_typed_evidence_survives(tmp_path
             "Decision Summary",
             "NO TRADE",
             "Classic Pattern Evidence",
-            "double&#95;bottom" if name.endswith(".md") else "double_bottom",
+            IDS[0],
             "Spot Price Evidence",
             "123.4567890123456789",
             "intraday_not_daily_close",

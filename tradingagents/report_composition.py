@@ -1,8 +1,13 @@
 """Allowlisted typed projections for consolidated reports."""
 
-from tradingagents.crypto_pattern_report import render_patterns, validate_patterns
+from tradingagents.crypto_pattern_report import (
+    render_legacy_patterns,
+    render_patterns,
+    validate_patterns,
+)
 from tradingagents.crypto_report import render_public_evidence
 from tradingagents.dataflows.crypto_models import SourceFailure
+from tradingagents.dataflows.crypto_pattern_legacy import LegacyPatternEvidence
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.report_decision import decision_summary
 from tradingagents.report_futures_outlook import render_outlook, validated_outlook
@@ -75,7 +80,11 @@ def structured_parts(state: dict, language: ReportLanguage = "en") -> ReportPart
         )
     patterns = validate_patterns(state)
     if patterns is not None:
-        text = render_patterns(patterns.summary(), language)
+        text = (
+            render_legacy_patterns(patterns, language)
+            if isinstance(patterns, LegacyPatternEvidence)
+            else render_patterns(patterns.summary(), language)
+        )
         if state.get("asset_type") == "crypto":
             text = localized_labels(REVIEW_LABEL, language) + text
         parts.append(
