@@ -27,12 +27,28 @@ def test_strict_crossing_after_formation_and_terminal_stability(bottom: bool) ->
 
 @pytest.mark.parametrize("bottom", [False, True])
 def test_preformed_crossing_requires_new_crossing(bottom: bool) -> None:
-    rows = TOP[:11] + (("95", "98", "88", "89"), ("89", "96", "87", "88"), ("88", "95", "86", "87"))
+    rows = TOP[:11] + (("95", "98", "88", "89"), ("89", "96", "87", "90"), ("88", "95", "86", "87"))
     source = inputs(reflect(rows) if bottom else rows)
-    assert [e.status for e in detect_double_turns(source).events] == ["forming"]
+    assert [e.status for e in detect_double_turns(source).events] == ["forming", "confirmed"]
     rows += (("89", "95", "88", "90"), ("90", "95", "88", "89"))
     events = detect_double_turns(inputs(reflect(rows) if bottom else rows)).events
     assert [e.status for e in events] == ["forming", "confirmed"]
+
+
+@pytest.mark.parametrize("bottom", [False, True])
+@pytest.mark.parametrize("close,eligible", [("89", False), ("90", True)])
+def test_formed_at_close_must_remain_on_eligible_side_of_neckline(
+    bottom: bool, close: str, eligible: bool
+) -> None:
+    rows = list(TOP)
+    rows[12] = ("95", "96", "88", close)
+    if bottom:
+        rows = list(reflect(tuple(rows)))
+    events = detect_double_turns(inputs(tuple(rows))).events
+    assert [event.status for event in events] == (["forming"] if eligible else [])
+    if eligible:
+        assert events[0].geometry.neckline == Decimal(110 if bottom else 90)
+        assert events[0].signal_at == events[0].geometry.formed_at
 
 
 @pytest.mark.parametrize("bottom", [False, True])
@@ -84,8 +100,7 @@ def test_supersession_and_most_recent_candidate() -> None:
 def test_confirmation_precedes_replacement_at_same_close() -> None:
     rows = TOP + (FLAT,) * 5 + TOP[10:12] + (("95", "96", "88", "89"),)
     events = detect_double_turns(inputs(rows)).events
-    assert [e.status for e in events] == ["forming", "confirmed", "forming"]
-    assert events[1].signal_at == events[2].signal_at
+    assert [e.status for e in events] == ["forming", "confirmed"]
 
 
 @pytest.mark.parametrize("interval", ["1d", "4h", "1h"])

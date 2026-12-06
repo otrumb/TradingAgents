@@ -206,6 +206,11 @@ def detect_double_turns(inputs: DoubleTurnInput, *, kind: Kind | None = None) ->
             candidate = _candidate(inputs, known, kind)
             if candidate is None:
                 continue
+            formed_close = bars[candidate.second_index + 2].close
+            if (kind == "chart.double_top" and formed_close < candidate.neckline) or (
+                kind == "chart.double_bottom" and formed_close > candidate.neckline
+            ):
+                continue
             previous = active.get(kind)
             if previous is not None:
                 events.append(
