@@ -165,6 +165,16 @@ def test_run_reuses_finalized_objects_once(monkeypatch, graph, asset, historical
     assert full.analysis_date == spot.analysis_date
     assert full.run_date == date.fromisoformat(trade_date)
     assert compact == full.summary()
+    assert full.schema_version == "3"
+    assert (
+        full.catalog.total_count,
+        full.catalog.scannable_count,
+        full.catalog.catalog_only_count,
+    ) == (136, 61, 75)
+    assert all(
+        row.bar_state == ("historical_confirmed" if historical else "realtime_confirmed")
+        for row in full.streams
+    )
     assert [(row.status, row.bar_count) for row in full.streams] == [
         ("ok", 160),
         ("missing_bars", 159) if older_gap else ("ok", 160),
@@ -173,6 +183,14 @@ def test_run_reuses_finalized_objects_once(monkeypatch, graph, asset, historical
     ]
     assert full.streams[0].provenance.retrieved_at == RETRIEVED_AT
     assert all(row.required_bars == 160 for row in full.streams)
+    for row in full.streams:
+        if row.status == "ok":
+            assert (
+                len(row.scan_coverage.detected + row.scan_coverage.scanned_absent) == 61
+                and row.scan_coverage.error == ()
+            )
+        else:
+            assert row.scan_coverage is None
     assert all(row.provenance.retrieved_at == watches[0].observable_at for row in full.streams[1:])
     assert all(row.last_bar_at is None or row.last_bar_at < END_AT for row in full.streams)
     saved = WatchSnapshot.model_validate_json(state["crypto_futures_watch_evidence"])

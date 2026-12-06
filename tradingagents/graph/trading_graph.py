@@ -202,6 +202,7 @@ class TradingAgentsGraph:
                 "spot=run-start-dated",
                 "relative=ethbtc-run-start-v1",
                 "futures-outlook=post-pm-v1",
+                "patterns=talib-v3",
                 f"settings={digest}",
             ]
         )
