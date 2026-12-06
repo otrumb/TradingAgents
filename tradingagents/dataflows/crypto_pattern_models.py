@@ -5,16 +5,18 @@ from typing import Annotated, Final, Literal, Self, assert_never
 
 from pydantic import Field, StrictInt, ValidationInfo, model_validator
 
+from .crypto_chart_models import ChartPatternEvent, ChartScanCoverage, validate_chart_lifecycles
 from .crypto_derivatives_models import Timestamp
 from .crypto_models import Asset, ContextContractError, FrozenModel, Source, SourceFailure
 from .crypto_pattern_coverage import (
     PatternCatalogEvidence as PatternCatalogEvidence,
     PatternScanCoverage as PatternScanCoverage,
     PatternScanError as PatternScanError,
-    ScannerId,
 )
+from .crypto_pattern_events import PatternEvent as PatternEvent, PatternEvidenceEvent
+from .crypto_pattern_identity import PatternStreamKey as PatternStreamKey
 
-PATTERN_SCHEMA_VERSION: Final = "3"
+PATTERN_SCHEMA_VERSION: Final = "4"
 PATTERN_CATALOG_VERSION: Final = "classic-crypto-v2"
 BarState = Literal["historical_confirmed", "realtime_confirmed"]
 StreamStatus = Literal[
@@ -24,61 +26,6 @@ Count = Annotated[StrictInt, Field(ge=0)]
 Identifier = Annotated[str, Field(min_length=1)]
 
 
-class PatternStreamKey(FrozenModel):
-    asset: Asset
-    market: Literal["spot", "perpetual"]
-    timeframe: Literal["1d", "4h", "1h"]
-
-    @model_validator(mode="after")
-    def supported_stream(self) -> Self:
-        if (self.market, self.timeframe) not in {
-            ("spot", "1d"),
-            ("perpetual", "1d"),
-            ("perpetual", "4h"),
-            ("perpetual", "1h"),
-        }:
-            raise ContextContractError(field="pattern market/timeframe")
-        return self
-
-
-class PatternEvent(PatternStreamKey):
-    pattern_id: ScannerId
-    status: Literal["confirmed"] = "confirmed"
-    direction: Literal["bullish", "bearish"]
-    raw_signal: StrictInt
-    confirmation_at: Timestamp
-    signal_at: Timestamp
-    observable_at: Timestamp
-
-    @property
-    def dedupe_key(self) -> tuple:
-        return (
-            self.asset,
-            self.market,
-            self.timeframe,
-            self.pattern_id,
-            self.signal_at,
-        )
-
-    @model_validator(mode="after")
-    def consistent_event(self, info: ValidationInfo) -> Self:
-        if self.raw_signal == 0 or self.direction != (
-            "bullish" if self.raw_signal > 0 else "bearish"
-        ):
-            raise ContextContractError(field="pattern signed raw signal/direction")
-        if self.confirmation_at != self.signal_at:
-            raise ContextContractError(field="pattern confirmation order")
-        if self.signal_at > self.observable_at:
-            raise ContextContractError(field="pattern observable before signal")
-        if (
-            info.context is not None
-            and "scanner_ids" in info.context
-            and self.pattern_id not in info.context["scanner_ids"]
-        ):
-            raise ContextContractError(field="pattern scanner ID")
-        return self
-
-
 class PatternProvenance(FrozenModel):
     source: Source = "binance"
     endpoint: Identifier
@@ -86,6 +33,9 @@ class PatternProvenance(FrozenModel):
     runner_version: Identifier
     dependency_version: Identifier
     catalog_digest: Identifier
+    semantics_registry_version: Identifier
+    semantics_registry_digest: Identifier
+    chart_detector_version: Identifier
 
 
 class PatternStreamEvidence(PatternStreamKey):
@@ -96,9 +46,10 @@ class PatternStreamEvidence(PatternStreamKey):
     required_bars: Annotated[StrictInt, Field(gt=0)]
     first_bar_at: Timestamp | None = None
     last_bar_at: Timestamp | None = None
-    events: tuple[PatternEvent, ...] = ()
+    events: tuple[PatternEvidenceEvent, ...] = ()
     failure: SourceFailure | None = None
     scan_coverage: PatternScanCoverage | None = None
+    chart_coverage: ChartScanCoverage | None = None
 
     @model_validator(mode="after")
     def consistent_stream(self) -> Self:
@@ -115,7 +66,12 @@ class PatternStreamEvidence(PatternStreamKey):
             case "ok":
                 if self.bar_count < self.required_bars or self.failure is not None:
                     raise ContextContractError(field="pattern ok bars/failure")
-                if self.scan_coverage is None or self.scan_coverage.error:
+                if (
+                    self.scan_coverage is None
+                    or self.scan_coverage.error
+                    or self.chart_coverage is None
+                    or self.chart_coverage.error
+                ):
                     raise ContextContractError(field="pattern ok coverage")
             case "missing_bars" | "insufficient_history":
                 if self.events or self.failure is not None:
@@ -126,18 +82,26 @@ class PatternStreamEvidence(PatternStreamKey):
                 if self.events:
                     raise ContextContractError(field="pattern failed evidence")
             case "execution_error":
-                if self.scan_coverage is None or not self.scan_coverage.error:
+                if (
+                    self.scan_coverage is None
+                    or self.chart_coverage is None
+                    or not (self.scan_coverage.error or self.chart_coverage.error)
+                ):
                     raise ContextContractError(field="pattern detector errors")
             case unreachable:
                 assert_never(unreachable)
         if self.status in {"unavailable", "missing_bars", "insufficient_history"} and (
-            self.scan_coverage is not None
+            self.scan_coverage is not None or self.chart_coverage is not None
         ):
             raise ContextContractError(field="pattern unscanned coverage")
         if self.scan_coverage is not None and set(self.scan_coverage.detected) != {
-            event.pattern_id for event in self.events
+            event.pattern_id for event in self.events if event.event_type == "talib"
         }:
             raise ContextContractError(field="pattern detected events/coverage")
+        if self.chart_coverage is not None and set(self.chart_coverage.detected) != {
+            event.pattern_id for event in self.events if event.event_type == "chart"
+        }:
+            raise ContextContractError(field="chart detected events/coverage")
         if len({event.dedupe_key for event in self.events}) != len(self.events):
             raise ContextContractError(field="duplicate pattern event")
         for event in self.events:
@@ -155,6 +119,10 @@ class PatternStreamEvidence(PatternStreamKey):
                 or event.observable_at > self.provenance.retrieved_at
             ):
                 raise ContextContractError(field="pattern event observation bounds")
+            if event.event_type == "chart" and (
+                event.first_at < self.first_bar_at or event.second_index >= self.bar_count
+            ):
+                raise ContextContractError(field="chart anchor stream bounds")
         return self
 
 
@@ -167,9 +135,10 @@ class PatternStreamSummary(PatternStreamKey):
     first_bar_at: Timestamp | None
     last_bar_at: Timestamp | None
     event_count: Count
-    latest_events: tuple[PatternEvent, ...]
+    latest_events: tuple[PatternEvidenceEvent, ...]
     failure: SourceFailure | None
     scan_coverage: PatternScanCoverage | None = None
+    chart_coverage: ChartScanCoverage | None = None
 
     @model_validator(mode="after")
     def consistent_summary(self, info: ValidationInfo) -> Self:
@@ -184,7 +153,7 @@ class PatternStreamSummary(PatternStreamKey):
 
 
 class PatternRunIdentity(FrozenModel):
-    schema_version: Literal["3"] = PATTERN_SCHEMA_VERSION
+    schema_version: Literal["4"] = PATTERN_SCHEMA_VERSION
     asset: Asset
     run_date: date = Field(strict=True)
     analysis_date: date | None = None
@@ -232,15 +201,36 @@ class CryptoPatternEvidence(PatternRunIdentity):
     @model_validator(mode="after")
     def consistent_streams(self) -> Self:
         self.validate_run_streams(self.streams)
+        for stream in self.streams:
+            validate_chart_lifecycles(
+                tuple(event for event in stream.events if event.event_type == "chart")
+            )
         return self
 
     def summary(self) -> CryptoPatternSummary:
         """Keep latest event per pattern, plus counts and source provenance."""
         streams = []
         for row in self.streams:
-            latest: dict[str, PatternEvent] = {}
+            latest: dict[str, PatternEvidenceEvent] = {}
+            candidates: dict[tuple, ChartPatternEvent] = {}
             for event in sorted(
                 row.events, key=lambda event: (event.signal_at, event.observable_at)
+            ):
+                match event.event_type:
+                    case "talib":
+                        latest[event.pattern_id] = event
+                    case "chart":
+                        candidates[event.candidate_key] = event
+                    case unreachable:
+                        assert_never(unreachable)
+            for event in sorted(
+                candidates.values(),
+                key=lambda event: (
+                    event.formed_at,
+                    event.second_at,
+                    event.first_at,
+                    event.pattern_id,
+                ),
             ):
                 latest[event.pattern_id] = event
             streams.append(
