@@ -1,0 +1,81 @@
+import json
+from datetime import datetime
+from pathlib import Path
+
+import tradingagents
+from tradingagents.agents.rating import run_rating
+from tradingagents.dataflows.symbols import safe_ticker_component
+from tradingagents.llm_clients import tier_provider
+from tradingagents.reporting import write_report_tree
+
+
+class RunReports:
+    def run_settings(self) -> dict:
+        cfg = self.config
+        return {
+            "version": tradingagents.__version__,
+            "llm_provider": cfg.get("llm_provider"),
+            "deep_think_provider": tier_provider(cfg, "deep") if cfg.get("llm_provider") else None,
+            "deep_think_llm": cfg.get("deep_think_llm"),
+            "quick_think_provider": tier_provider(cfg, "quick")
+            if cfg.get("llm_provider")
+            else None,
+            "quick_think_llm": cfg.get("quick_think_llm"),
+            "analysts": list(self.selected_analysts),
+            "max_debate_rounds": cfg.get("max_debate_rounds"),
+            "max_risk_discuss_rounds": cfg.get("max_risk_discuss_rounds"),
+            "output_language": cfg.get("output_language"),
+            "data_vendors": dict(cfg.get("data_vendors") or {}),
+            "tool_vendors": dict(cfg.get("tool_vendors") or {}),
+        }
+
+    def save_reports(self, final_state, ticker, save_path=None, html=True) -> Path:
+        if save_path is None:
+            save_path = self.default_report_path(ticker)
+        return write_report_tree(
+            final_state, ticker, save_path, settings=self.run_settings(), html=html
+        )
+
+    def default_report_path(self, ticker) -> Path:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return (
+            Path(self.config["results_dir"])
+            / "reports"
+            / f"{safe_ticker_component(ticker)}_{stamp}"
+        )
+
+    def _log_state(self, trade_date, final_state):
+        entry = {
+            "company_of_interest": final_state["company_of_interest"],
+            "trade_date": final_state["trade_date"],
+            "market_report": final_state["market_report"],
+            "sentiment_report": final_state["sentiment_report"],
+            "news_report": final_state["news_report"],
+            "fundamentals_report": final_state["fundamentals_report"],
+            "crypto_report": final_state.get("crypto_report", ""),
+            "investment_debate_state": {
+                "bull_history": final_state["investment_debate_state"]["bull_history"],
+                "bear_history": final_state["investment_debate_state"]["bear_history"],
+                "history": final_state["investment_debate_state"]["history"],
+                "current_response": final_state["investment_debate_state"]["current_response"],
+            },
+            "trader_investment_plan": final_state["trader_investment_plan"],
+            "risk_debate_state": {
+                "aggressive_history": final_state["risk_debate_state"]["aggressive_history"],
+                "conservative_history": final_state["risk_debate_state"]["conservative_history"],
+                "neutral_history": final_state["risk_debate_state"]["neutral_history"],
+                "history": final_state["risk_debate_state"]["history"],
+            },
+            "investment_plan": final_state["investment_plan"],
+            "final_trade_decision": final_state["final_trade_decision"],
+            "final_rating": run_rating(final_state),
+            "crypto_relative_evidence": final_state.get("crypto_relative_evidence", ""),
+            "relative_bias_7d": final_state.get("relative_bias_7d", ""),
+            "run_settings": self.run_settings(),
+        }
+        safe_ticker = safe_ticker_component(final_state["company_of_interest"])
+        directory = Path(self.config["results_dir"]) / safe_ticker / "TradingAgentsStrategy_logs"
+        directory.mkdir(parents=True, exist_ok=True)
+        log_path = directory / f"full_states_log_{trade_date}.json"
+        with open(log_path, "w", encoding="utf-8") as f:
+            json.dump(entry, f, indent=4, ensure_ascii=False)
