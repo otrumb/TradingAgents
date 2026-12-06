@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-VENDOR_LIBRARIES = {"yfinance", "ta_patterns"}
+VENDOR_LIBRARIES = {"yfinance", "talib"}
 
 
 def _imports(path: Path) -> set[str]:
