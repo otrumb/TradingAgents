@@ -64,44 +64,31 @@ jobs:
           from pathlib import Path
 
           import cli.main
-          import ta_patterns
+          import talib
           import tradingagents
-          from tradingagents.dataflows.crypto_pattern_catalog import load_pattern_catalog
-          from tradingagents.dataflows.crypto_pattern_certification import (
-              CertificationDigest,
-              load_certification,
-          )
+          from tradingagents.dataflows.crypto_pattern_catalog_v2 import load_pattern_catalog_v2
 
           prefix = Path(sys.prefix).resolve()
           site_packages = Path(sysconfig.get_path("purelib")).resolve()
           assert sys.prefix != sys.base_prefix, "smoke must run in clean venv"
           assert site_packages.is_relative_to(prefix), site_packages
-          for module in (tradingagents, cli.main, ta_patterns):
+          for module in (tradingagents, cli.main, talib):
               location = Path(module.__file__).resolve()
               assert location.is_relative_to(site_packages), location
               print(f"{module.__name__}: {location}")
-          for name in ("tradingagents", "ta-patterns"):
+          for name in ("tradingagents", "TA-Lib"):
               location = Path(distribution(name).locate_file("")).resolve()
               assert location.is_relative_to(site_packages), location
-          assert version("ta-patterns") == ta_patterns.__version__ == "1.2.2"
+          assert version("TA-Lib") == talib.__version__ == "0.8.4"
           assets = files("tradingagents.dataflows").joinpath("catalogs")
-          for name in (
-              "classic-crypto-v1.json",
-              "classic-crypto-v1-certification.json",
-              "classic-crypto-v1-certification-digest.json",
-          ):
-              assert assets.joinpath(name).is_file(), name
-          catalog = load_pattern_catalog()
-          certification = load_certification()
-          digest = CertificationDigest.model_validate_json(
-              assets.joinpath("classic-crypto-v1-certification-digest.json").read_text(
-                  encoding="utf-8"
-              )
-          )
-          assert len(catalog.entries) == len(certification.entries) == 300
-          assert catalog.package_version == certification.package_version == "1.2.2"
-          assert certification.digest == "sha256:" + digest.digest
-          print("clean-wheel smoke OK: catalog 300/300, certification digest verified")
+          assert assets.joinpath("classic-crypto-v2.json").is_file()
+          catalog = load_pattern_catalog_v2()
+          assert catalog.catalog_version == "classic-crypto-v2"
+          assert catalog.package_version == "0.8.4"
+          assert len(catalog.entries) == 136
+          assert sum(entry.implementation == "talib" for entry in catalog.entries) == 61
+          assert sum(entry.implementation == "catalog_only" for entry in catalog.entries) == 75
+          print("clean-wheel smoke OK: catalog 136/61/75, TA-Lib 0.8.4")
           PY
 
   lint:
