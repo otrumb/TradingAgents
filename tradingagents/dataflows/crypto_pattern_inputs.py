@@ -1,12 +1,38 @@
-"""Owned, bounded OHLCV fixtures and package invocation shared by certification/runtime."""
+from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final
 
 import numpy as np
+import talib
 from numpy.typing import NDArray
 
-from .crypto_pattern_catalog import CallableDescriptor, Mode
+from .crypto_models import ContextContractError
+from .crypto_pattern_catalog_v2 import PatternEntryV2
+
+
+@dataclass(frozen=True, slots=True)
+class OHLCInputs:
+    open: NDArray[np.float64]
+    high: NDArray[np.float64]
+    low: NDArray[np.float64]
+    close: NDArray[np.float64]
+
+
+def execute_talib(entry: PatternEntryV2, inputs: OHLCInputs) -> int:
+    """Invoke once with owned contiguous OHLC and documented parameter defaults."""
+    output = getattr(talib, entry.function_name)(
+        *(
+            np.array(getattr(inputs, field), dtype=np.float64, order="C", copy=True)
+            for field in ("open", "high", "low", "close")
+        )
+    )
+    if not isinstance(output, np.ndarray):
+        raise ContextContractError(field="output_not_array")
+    if output.shape != (len(inputs.close),):
+        raise ContextContractError(field="output_length")
+    if not np.issubdtype(output.dtype, np.integer):
+        raise ContextContractError(field="output_dtype")
+    return int(output[-1])
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,21 +42,6 @@ class PatternInputs:
     low: NDArray[np.float64]
     close: NDArray[np.float64]
     volume: NDArray[np.float64]
-
-    def prefix(self, length: int) -> "PatternInputs":
-        return PatternInputs(*(getattr(self, key)[:length].copy() for key in FIELDS))
-
-
-FIELDS: Final = ("open", "high", "low", "close", "volume")
-# Explicit owned witnesses: bar index and signed expected detection, never searched.
-POSITIVE: Final = {
-    "candles.black_candle": (1, -1),
-    "candles.white_candle": (0, 1),
-    "candles.doji": (2, 1),
-    "candles.engulfing_bullish": (4, 1),
-    "chart.inside_day": (2, 1),
-    "chart.three_day_compression": (8, 1),
-}
 
 
 def owned_fixture() -> PatternInputs:
@@ -55,44 +66,3 @@ def owned_fixture() -> PatternInputs:
     ):
         opening[i], high[i], low[i], close[i] = bar
     return PatternInputs(opening, high, low, close, rng.uniform(1, 1000, 160))
-
-
-def structural_fixtures() -> tuple[tuple[str, PatternInputs], ...]:
-    """Valid positive OHLC, including zero volume and degenerate ranges."""
-    base = owned_fixture()
-    flat = np.full(160, 100.0)
-    volatile = np.where(np.arange(160) % 2, 1000.0, 1.0)
-    return (
-        ("owned", base),
-        ("flat", PatternInputs(flat.copy(), flat.copy(), flat.copy(), flat.copy(), flat.copy())),
-        ("zero_volume", PatternInputs(base.open, base.high, base.low, base.close, np.zeros(160))),
-        ("high_volatility", PatternInputs(volatile, volatile + 1, volatile * 0.5, volatile, flat)),
-        *((f"short_{n}", base.prefix(n)) for n in (0, 1, 2, 5)),
-    )
-
-
-def execute(descriptor: CallableDescriptor, inputs: PatternInputs, mode: Mode) -> NDArray[np.int8]:
-    """Use frozen signature metadata; never forward scanner-wide mode arguments."""
-    args = tuple(getattr(inputs, field).copy() for field in descriptor.entry.required_inputs)
-    match mode:
-        case "default":
-            return descriptor.detector(*args)
-        case "confirmed" | "forming":
-            return descriptor.detector(*args, mode=mode)
-        case unreachable:
-            from typing import assert_never
-
-            assert_never(unreachable)
-
-
-def structural_reason(output: NDArray[np.int8], length: int) -> str | None:
-    """Validate dependency output without silently casting or padding it."""
-    if not isinstance(output, np.ndarray):
-        return "output_not_array"
-    if output.shape != (length,):
-        return "output_length"
-    if output.dtype != np.int8:
-        return "output_dtype"
-    if not np.isin(output, (-1, 0, 1)).all():
-        return "output_domain"
-    return None
