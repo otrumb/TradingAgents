@@ -3,6 +3,7 @@
 from dataclasses import asdict
 from typing import TYPE_CHECKING
 
+from tradingagents.forecast_cohort_reporting import comparison_lines
 from tradingagents.memory.journal_records import JSONObject
 from tradingagents.relative_comparison import compare_relative
 
@@ -88,4 +89,5 @@ def render_audit(audit: "JournalAudit") -> str:
             )
         else:
             lines.append(f"{row['asset']} | {row['window']} | {row['rating']}: insufficient (n=0)")
+    lines.extend(comparison_lines(audit.forecast_worth_comparisons))
     return "\n".join(lines)

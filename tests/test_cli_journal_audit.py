@@ -46,6 +46,22 @@ def test_default_path_and_empty_success(tmp_path: Path, monkeypatch: pytest.Monk
     assert json.loads(result.output)["inventory"]["physical"] == 0
 
 
+@pytest.mark.parametrize(("minimum", "args"), [(8, []), (8, ["--min-sample", "3"])])
+def test_min_sample_uses_config_unless_overridden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minimum: int, args: list[str]
+) -> None:
+    path = tmp_path / "empty"
+    path.write_bytes(b"")
+    monkeypatch.setitem(DEFAULT_CONFIG, "memory_log_path", str(path))
+    monkeypatch.setitem(DEFAULT_CONFIG, "forecast_cohort_min_sample", minimum)
+
+    result = CliRunner().invoke(app, ["journal-audit", "--json", *args])
+
+    assert result.exit_code == 0, result.output
+    expected = 3 if args else minimum
+    assert json.loads(result.output)["query"]["min_sample"] == expected
+
+
 @pytest.mark.parametrize("case", ["missing", "directory", "threshold", "bad-threshold"])
 def test_invalid_input_exits_one_without_traceback(tmp_path: Path, case: str) -> None:
     path = tmp_path / "missing" if case == "missing" else tmp_path

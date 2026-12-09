@@ -32,7 +32,7 @@ def test_primary_requires_exact_provider_and_benchmark(
     assert all(row["count"] == 1 for row in document["cohorts"])
     assert len(document["primary"]) == 1
     primary = document["primary"][0]
-    answer = audit.render().splitlines()[2:]
+    answer = audit.render().split("Frozen entry-worth cohorts:", 1)[0].splitlines()[2:-1]
     assert len(answer) == 1
     if asset == "ETHUSDT":
         assert primary["semantics"] == "relative"

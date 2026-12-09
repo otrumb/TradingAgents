@@ -2,11 +2,17 @@
 
 import json
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final
 
 from tradingagents.agents.rating import RATING_REVIEW, action_adjusted_return
 from tradingagents.backtest_summary import OutcomeGroup, _alpha, _score, summarize_entries
+from tradingagents.dataflows.crypto_forecast_cohorts import (
+    CohortComparison,
+    compare_matured_cohorts,
+)
+from tradingagents.forecast_cohort_reporting import comparison_document, journal_cohort_rows
 from tradingagents.journal_audit_render import primary_rows, render_audit
 from tradingagents.memory import journal_records as codec
 from tradingagents.relative_comparison import RelativeComparison, compare_relative, relative_entries
@@ -110,6 +116,7 @@ class JournalAudit:
     query: AuditQuery
     cohorts: tuple[CohortAudit, ...]
     relative_comparison: RelativeComparison = RelativeComparison()
+    forecast_worth_comparisons: tuple[CohortComparison, ...] = ()
 
     def _primary(self, asset: str) -> tuple[CohortAudit, ...]:
         if asset == "ETHUSDT":
@@ -137,6 +144,9 @@ class JournalAudit:
                 "cohorts": [c.aggregate() for c in self.cohorts],
                 "primary": primary_rows(self),
                 "relative_comparison": self.relative_comparison.aggregate(),
+                "forecast_worth_comparisons": [
+                    comparison_document(c) for c in self.forecast_worth_comparisons
+                ],
             },
             allow_nan=False,
             sort_keys=True,
@@ -241,9 +251,15 @@ def audit_journal(path: Path, query: AuditQuery = AuditQuery()) -> JournalAudit:
         summary.unscored,
         complete,
     )
+    # Audit intentionally includes latest-known persisted outcomes, independent of report cutoff.
+    forecast_rows = journal_cohort_rows(entries, outcome_cutoff=datetime.max.replace(tzinfo=UTC))
     return JournalAudit(
         inventory,
         query,
         tuple(audits),
         compare_relative(relative_entries(records), query.min_sample),
+        tuple(
+            compare_matured_cohorts(forecast_rows, asset, query.min_sample)
+            for asset in sorted(set(query.assets))
+        ),
     )
