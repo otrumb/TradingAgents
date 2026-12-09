@@ -14,6 +14,7 @@ from tradingagents.dataflows.crypto_spot_models import SpotPriceRequest
 from tradingagents.dataflows.date_window import get_current_date
 from tradingagents.dataflows.symbols import crypto_base
 from tradingagents.default_config import DEFAULT_CONFIG
+from tradingagents.forecast_journal import run_facts, settle_forecasts
 from tradingagents.llm_clients import create_tier_client
 from tradingagents.memory import TradingMemoryLog
 from tradingagents.memory.reflection import Reflector
@@ -235,11 +236,19 @@ class TradingAgentsGraph(RunCheckpoint, RunReports, RunStream, RunContext, RunMe
                 trade_date,
             )
             return
+        extensions = None
+        if final_state.get("asset_type") == "crypto":
+            snapshot, forecast = run_facts(final_state)
+            settle_forecasts(self.memory_log, final_state)
+            extensions = {"report_snapshot": snapshot.model_dump(mode="json")}
+            if forecast is not None:
+                extensions["futures_forecast"] = forecast.model_dump(mode="json")
         self.memory_log.store_decision(
             ticker=company_name,
             trade_date=trade_date,
             final_trade_decision=decision,
             rating=run_rating(final_state),
+            extensions=extensions,
             **(
                 {"relative_signal": signal}
                 if (signal := relative_signal(final_state, run_rating(final_state))) is not None

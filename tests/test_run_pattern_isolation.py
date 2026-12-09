@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from langchain_core.outputs import ChatResult
 from pydantic import Field
 
@@ -34,14 +36,19 @@ def test_patterns_leave_all_prompts_decisions_and_journal_values_identical(
     watch = WatchSnapshot.model_validate(
         watch_snapshot().model_dump()
         | {
+            "cutoff": END_AT - timedelta(days=1),
+            "as_of": END_AT - timedelta(days=1),
+            "observable_at": END_AT - timedelta(days=1) + timedelta(seconds=4),
             "series": tuple(
                 WatchSeries(
                     interval=interval,
                     candles=tuple(
                         WatchCandle(
                             interval=interval,
-                            open_time=utc_milliseconds(row[0]) + (END_AT - CUTOFF),
-                            close_time=utc_milliseconds(row[6]) + (END_AT - CUTOFF),
+                            open_time=utc_milliseconds(row[0])
+                            + (END_AT - CUTOFF - timedelta(days=1)),
+                            close_time=utc_milliseconds(row[6])
+                            + (END_AT - CUTOFF - timedelta(days=1)),
                             open=row[1],
                             high=row[2],
                             low=row[3],
@@ -52,7 +59,7 @@ def test_patterns_leave_all_prompts_decisions_and_journal_values_identical(
                     ),
                 )
                 for interval in DURATIONS
-            )
+            ),
         }
     )
     monkeypatch.setattr(run_decisions, "collect_watch", lambda request: watch)

@@ -38,7 +38,7 @@ def state_for(ticker="BTC-USD", held=0):
     state.update(investment_plan="research", trader_investment_plan="trader")
     book = PortfolioContext(positions=(Position(ticker=ticker, quantity=held, exit_on_sell=True),))
     state["spot_allocation_data"] = calculate_spot_allocation(book, ticker).model_dump_json()
-    watch = snapshot(ticker.split("-")[0])
+    watch = snapshot(ticker.split("-")[0], datetime(2024, 1, 2, tzinfo=UTC))
     state["crypto_futures_watch_evidence"] = watch.model_dump_json()
     state["crypto_futures_watch_data"] = evaluate_watch(watch).model_dump_json()
     return state

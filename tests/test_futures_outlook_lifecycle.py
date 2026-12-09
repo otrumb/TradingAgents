@@ -10,8 +10,12 @@ from pydantic import BaseModel
 from tests.test_graph_end_to_end import ScriptedModel, _Client
 from tradingagents.agents.futures_outlook import create_futures_outlook
 from tradingagents.agents.state import AgentState
-from tradingagents.dataflows.crypto_watch_models import WatchDecision
-from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
+from tradingagents.dataflows.crypto_models import SourceFailure
+from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSeries, WatchSnapshot
+from tradingagents.dataflows.futures_outlook_models import (
+    FuturesReferenceOutlook,
+    unavailable_outlook,
+)
 from tradingagents.default_config import DEFAULT_CONFIG
 from tradingagents.graph import setup, trading_graph
 from tradingagents.graph.propagation import Propagator
@@ -30,6 +34,16 @@ def initial_state(ticker: str = "SOLUSDT", asset_type: str = "crypto") -> AgentS
         ticker,
     ).model_dump_json()
     if asset_type == "crypto":
+        state["crypto_futures_watch_evidence"] = WatchSnapshot(
+            asset=ticker.removesuffix("USDT"),
+            symbol=ticker,
+            cutoff=None,
+            observable_at=None,
+            server_time=None,
+            as_of=None,
+            clock_failure=SourceFailure(kind="unavailable", detail="test clock unavailable"),
+            series=tuple(WatchSeries(interval=interval) for interval in ("1d", "4h", "1h")),
+        ).model_dump_json()
         state["crypto_futures_watch_data"] = WatchDecision(
             asset=ticker.removesuffix("USDT"),
             symbol=ticker,
@@ -84,7 +98,10 @@ def test_outlook_cannot_change_spot_rating_pm_or_journal(
         state["spot_action_data"] = "corrupted"
         state["final_trade_decision"] = "corrupted"
         state["risk_debate_state"]["history"] = "corrupted"
-        return ReferencePayload()
+        return unavailable_outlook(
+            WatchDecision.model_validate_json(state["crypto_futures_watch_data"]),
+            "unsupported_provider",
+        )
 
     journals = []
     results = []
@@ -103,13 +120,20 @@ def test_outlook_cannot_change_spot_rating_pm_or_journal(
     assert generated[1] == baseline[1] == "Overweight"
     for field in ("spot_action_data", "final_trade_decision", "risk_debate_state"):
         assert generated[0][field] == baseline[0][field]
-    assert journals[1] == journals[0]
+    assert journals[1].kwargs["rating"] == journals[0].kwargs["rating"]
+    assert journals[1].kwargs["final_trade_decision"] == journals[0].kwargs["final_trade_decision"]
+    assert (
+        journals[1].kwargs["extensions"]["futures_forecast"]
+        == journals[0].kwargs["extensions"]["futures_forecast"]
+    )
     assert len(seen) == 1
     assert seen[0]["final_rating"] == "Overweight"
     assert seen[0]["spot_action_data"] == baseline[0]["spot_action_data"]
     assert (
-        ReferencePayload.model_validate_json(generated[0]["crypto_futures_outlook_data"]).provenance
-        == "supplied-generator"
+        FuturesReferenceOutlook.model_validate_json(
+            generated[0]["crypto_futures_outlook_data"]
+        ).unavailable_reason
+        == "unsupported_provider"
     )
 
 
@@ -149,7 +173,7 @@ def test_constructor_default_factory_stores_unavailable_without_changing_decisio
         assert (outlook.asset, outlook.status, outlook.unavailable_reason) == (
             "BTC",
             "unavailable",
-            "validation_failed",
+            "unsupported_provider",
         )
     for field in ("spot_action_data", "final_rating", "final_trade_decision"):
         assert result[field] == baseline[field]
