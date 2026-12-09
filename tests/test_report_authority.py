@@ -1,13 +1,20 @@
+import json
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
 
 from tests.crypto_watch_fixtures import watch_wire as watch_wire, wire_rows
+from tests.test_crypto_forecast import STAMP
+from tests.test_forecast_integration import state as measurement_state
 from tests.test_run_decisions import snapshot
 from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.dataflows.crypto_watch import collect_watch
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
-from tradingagents.dataflows.crypto_watch_models import DURATIONS, WatchRequest
+from tradingagents.dataflows.crypto_watch_models import DURATIONS, WatchCondition, WatchRequest
+from tradingagents.memory import TradingMemoryLog
+from tradingagents.report_delta import ReportSnapshot, WatchDetails, compare_prior_report
+from tradingagents.report_measurements import report_context
 from tradingagents.reporting import _report_parts, write_report_tree
 from tradingagents.spot_decision import SpotAllocation, derive_spot_action
 
@@ -74,7 +81,9 @@ def test_no_trade_summary_owns_authority_and_prose_cannot_supply_levels(tmp_path
             assert saved == expected
     sections = path.read_text(encoding="utf-8").split("\n## ")[1:]
     assert fields(sections[0])["Authority"] == "authoritative"
-    assert len(sections) == 1
+    assert len(sections) == 2
+    assert fields(sections[1])["Authority"] == "measurement-only"
+    assert fields(sections[1])["Journal context"] == "unavailable"
 
 
 def test_stock_report_retains_original_sections_and_content(tmp_path):
@@ -146,3 +155,89 @@ def test_ready_futures_trigger_stays_watch_only(watch_wire, direction, signal):
     assert decision.conditions
     for condition in decision.conditions:
         assert f"{condition.interval} {condition.name}:" in summary
+
+
+def test_wait_watch_deltas_render_typed_changes_without_spot_authority(tmp_path):
+    current = measurement_state()
+    current["company_of_interest"] = "BTC-USD"
+    current["spot_allocation_data"] = SpotAllocation(
+        ticker="BTC-USD", held_quantity=Decimal(0)
+    ).model_dump_json()
+    current["spot_action_data"] = derive_spot_action(
+        SpotAllocation.model_validate_json(current["spot_allocation_data"]), PortfolioRating.HOLD
+    ).model_dump_json()
+    journal = TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")})
+    context = report_context(journal, current)
+    assert context is not None and context.snapshot.watch_details is not None
+    details = context.snapshot.watch_details
+    old = WatchCondition(
+        interval="4h",
+        name="pullback",
+        observed=Decimal(1),
+        comparison=">",
+        threshold=Decimal(2),
+        met=False,
+        as_of=STAMP,
+    )
+    changed = old.model_copy(update={"observed": Decimal(3), "met": True})
+    removed = old.model_copy(update={"name": "removed"})
+    added = changed.model_copy(update={"name": "added"})
+    previous = ReportSnapshot(
+        ticker="BTC-USD",
+        trade_date=date(2026, 1, 1),
+        rating="Hold",
+        watch_action="wait",
+        watch_details=WatchDetails(timeframes=details.timeframes, conditions=(old, removed)),
+    )
+    frames = tuple(
+        frame.model_copy(
+            update={
+                "signal": "long",
+                "status": "ok",
+                "latest_close": Decimal(123),
+                "latest_close_time": STAMP + timedelta(hours=1),
+            }
+        )
+        if frame.interval == "4h"
+        else frame
+        for frame in details.timeframes
+    )
+    now = context.snapshot.model_copy(
+        update={
+            "watch_details": WatchDetails(timeframes=frames, conditions=(changed, added)),
+        }
+    )
+    context = context.model_copy(
+        update={
+            "snapshot": now,
+            "delta": compare_prior_report(now, (previous,)),
+            "watch_details_delta_status": "available",
+        }
+    )
+
+    write_report_tree(current, "BTC-USD", tmp_path / "reports", html=False, report_context=context)
+
+    evidence = json.loads((tmp_path / "reports/evidence/report_measurements.json").read_text())
+    delta = evidence["delta"]
+    assert evidence["authority"] == "measurement-only"
+    assert evidence["watch_details_delta_status"] == "available"
+    assert delta["watch_action"] == {"previous": "wait", "current": "wait"}
+    frame = delta["watch_details"]["timeframes"][1]
+    assert frame["current"]["signal"] == "long"
+    assert frame["current"]["latest_close"] == "123"
+    assert frame["current"]["status"] == "ok"
+    conditions = {item["name"]: item for item in delta["watch_details"]["conditions"]}
+    assert conditions["added"]["previous"] is None
+    assert conditions["removed"]["current"] is None
+    assert conditions["pullback"]["previous"]["met"] is False
+    assert conditions["pullback"]["current"]["met"] is True
+    text = (tmp_path / "reports/9_measurements/measurements.md").read_text()
+    parsed = fields(text)
+    assert parsed["Authority"] == "measurement-only"
+    assert parsed["Futures entry quality"].split("; ")[0] == "watch-only"
+    assert parsed["Watch 4h timeframe"].split("; ")[0] == "change=changed"
+    for name, change in (("added", "added"), ("removed", "removed"), ("pullback", "changed")):
+        assert parsed[f"Watch 4h {name}"].split("; ")[0] == f"change={change}"
+    summary = fields((tmp_path / "reports/0_summary/decision.md").read_text())
+    assert summary["Spot Action"].split("; ")[0] == "NO TRADE"
+    assert summary["Authority"] == "authoritative"

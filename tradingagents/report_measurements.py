@@ -1,0 +1,262 @@
+"""Descriptive journal projections; Spot Action retains sole order authority."""
+
+import json
+from decimal import Context, Decimal, localcontext
+from pathlib import Path
+from typing import Literal, assert_never
+
+from tradingagents.dataflows.crypto_forecast_cohorts import (
+    CohortComparison,
+    compare_matured_cohorts,
+)
+from tradingagents.dataflows.crypto_forecast_models import (
+    AggregateScore,
+    ForecastScore,
+)
+from tradingagents.dataflows.crypto_forecast_scoring import aggregate_forecasts, score_forecast
+from tradingagents.dataflows.crypto_models import FrozenModel
+from tradingagents.dataflows.crypto_watch_models import WatchSnapshot
+from tradingagents.dataflows.symbols import crypto_base
+from tradingagents.forecast_cohort_reporting import (
+    comparison_document,
+    comparison_lines,
+    journal_cohort_rows,
+)
+from tradingagents.forecast_journal import prior_scores, run_facts
+from tradingagents.memory import TradingMemoryLog
+from tradingagents.report_delta import ReportDelta, ReportSnapshot, compare_prior_report
+from tradingagents.report_entry_quality import EntryQuality as EntryQuality
+
+
+class ReportContext(FrozenModel):
+    authority: Literal["measurement-only"] = "measurement-only"
+    snapshot: ReportSnapshot
+    delta: ReportDelta | None
+    entries: tuple[EntryQuality, ...]
+    scores: tuple[ForecastScore, ...]
+    aggregate: AggregateScore
+    watch_details_delta_status: Literal["available", "unavailable_missing_comparable_watch_details"]
+    coverage: Literal["exact_available_1h_only"] = "exact_available_1h_only"
+    forecast_worth_comparisons: tuple[CohortComparison, ...] = ()
+
+
+def report_context(
+    journal: TradingMemoryLog, state: dict, forecast_cohort_min_sample: int = 5
+) -> ReportContext | None:
+    if state.get("asset_type") != "crypto":
+        return None
+    current, forecast = run_facts(state)
+    history = tuple(
+        ReportSnapshot.model_validate_json(json.dumps(entry["report_snapshot"]))
+        for entry in journal.load_entries()
+        if "report_snapshot" in entry
+    )
+    scores = prior_scores(journal, state)
+    qualities = []
+    evidence = (
+        WatchSnapshot.model_validate_json(state["crypto_futures_watch_evidence"])
+        if state.get("crypto_futures_watch_evidence")
+        else None
+    )
+    if evidence is not None:
+        hourly = next(series for series in evidence.series if series.interval == "1h")
+        current_close = hourly.candles[-1].close if hourly.candles else None
+        assessed = list(scores)
+        if forecast is not None and evidence.observable_at is not None:
+            assessed.append(score_forecast(forecast, hourly, evidence.observable_at))
+        for score in assessed:
+            item = score.forecast
+            reference = item.decision.latest_closes[2]
+            entry = score.entry.entry_price
+            invalidation = item.plan.invalidation if item.plan is not None else None
+            candidate = item.plan.target_candidate if item.plan is not None else None
+            sign = Decimal(-1) if item.direction == "short" else Decimal(1)
+            reward = risk = ratio = None
+            worth = "unavailable"
+            match score.entry.status:
+                case "wait":
+                    status = "unavailable_wait"
+                case "missing_entry":
+                    status = "unavailable_missing_entry"
+                case "invalid_geometry":
+                    status = "unavailable_invalid_geometry"
+                case "ready":
+                    assert entry is not None and invalidation is not None
+                    with localcontext(Context(prec=28)):
+                        risk = sign * (entry - invalidation)
+                        if candidate is None:
+                            status = "unavailable_no_decision_time_perpetual_target"
+                        else:
+                            reward = sign * (candidate.price - entry)
+                            if reward <= 0:
+                                status = "unavailable_target_not_favorable_at_entry"
+                            else:
+                                status = "available"
+                                ratio = reward / risk
+                                worth = "worthwhile" if reward >= 2 * risk else "not_worthwhile"
+                case unreachable:
+                    assert_never(unreachable)
+            qualities.append(
+                EntryQuality(
+                    forecast=item,
+                    score=score,
+                    reference_close=reference,
+                    current_close=current_close,
+                    frozen_invalidation=invalidation,
+                    directional_gap=sign * (entry - reference)
+                    if entry is not None and reference is not None
+                    else None,
+                    invalidation_distance=sign * (entry - invalidation)
+                    if entry is not None and invalidation is not None
+                    else None,
+                    adverse_gap_through_invalidation=score.entry.status == "invalid_geometry"
+                    if entry is not None
+                    else None,
+                    signal_validity="wait" if item.direction is None else "directional",
+                    target_candidate=candidate,
+                    reward=reward,
+                    risk=risk,
+                    reward_risk=ratio,
+                    reward_risk_status=status,
+                    entry_worth=worth,
+                )
+            )
+    delta = compare_prior_report(current, history)
+    symbol = f"{crypto_base(state['company_of_interest'])}USDT"
+    cohort_rows = journal_cohort_rows(
+        tuple(entry for entry in journal.load_entries() if entry["date"] < state["trade_date"]),
+        outcome_cutoff=evidence.cutoff if evidence is not None else None,
+    )
+    return ReportContext(
+        snapshot=current,
+        delta=delta,
+        entries=tuple(qualities),
+        scores=scores,
+        aggregate=aggregate_forecasts(scores),
+        forecast_worth_comparisons=(
+            compare_matured_cohorts(cohort_rows, symbol, forecast_cohort_min_sample),
+        ),
+        watch_details_delta_status="available"
+        if delta is not None and delta.watch_details is not None
+        else "unavailable_missing_comparable_watch_details",
+    )
+
+
+def measurement_parts(context: ReportContext | None) -> list:
+    if context is None:
+        text = "- Authority: measurement-only\n- Journal context: unavailable"
+    else:
+        aggregate = context.aggregate
+        lines = ["- Authority: measurement-only", "- Prior-run delta: descriptive only"]
+        if context.delta is None:
+            lines.append("- Prior-run delta: unavailable")
+        else:
+            for field in (
+                "rating",
+                "spot_action",
+                "relative_bias",
+                "watch_action",
+                "outlook_leaning",
+            ):
+                value = getattr(context.delta, field)
+                lines.append(
+                    f"- {field}: previous={value.previous}; current={value.current}; changed={value.changed}"
+                )
+        details = context.delta.watch_details if context.delta is not None else None
+        if details is None:
+            lines.append(f"- Watch details delta: {context.watch_details_delta_status}")
+        else:
+            for value in (*details.timeframes, *details.conditions):
+                previous = value.previous.model_dump_json() if value.previous is not None else None
+                current = value.current.model_dump_json() if value.current is not None else None
+                change = (
+                    "added"
+                    if value.previous is None
+                    else "removed"
+                    if value.current is None
+                    else "changed"
+                    if value.changed
+                    else "unchanged"
+                )
+                name = getattr(value, "name", "timeframe")
+                lines.append(
+                    f"- Watch {value.interval} {name}: change={change}; previous={previous}; current={current}"
+                )
+        lines.extend(
+            [
+                "- Futures entry quality: watch-only; entry worth threshold reward/risk >= 2",
+                f"- Coverage: {context.coverage}; total={aggregate.total_count}; WAIT={aggregate.wait_count}; directional={aggregate.directional_count}",
+                f"- Completed={aggregate.completed_count}; non-overlapping denominator={aggregate.non_overlapping_count}",
+                f"- Fixed-168h mark: count={aggregate.horizon_count}; net hit rate={aggregate.horizon_net_win_fraction}; mean net return={aggregate.horizon_mean_net_return}",
+                f"- Invalidation-exit strategy: count={aggregate.strategy_count}; stopped={aggregate.strategy_stopped_count}; net hit rate={aggregate.strategy_net_win_fraction}; mean net return={aggregate.strategy_mean_net_return}",
+            ]
+        )
+        lines.extend(comparison_lines(context.forecast_worth_comparisons))
+        for item in context.entries:
+            lines.append(
+                f"- {item.forecast.decision.symbol}: signal={item.signal_validity}; status={item.score.entry.status}; "
+                f"reference close={item.reference_close}; current close={item.current_close}; "
+                f"exact next open={item.score.entry.expected_open}; entry={item.score.entry.entry_price}; "
+                f"frozen invalidation={item.frozen_invalidation}; directional gap={item.directional_gap}; "
+                f"invalidation distance={item.invalidation_distance}; adverse gap-through={item.adverse_gap_through_invalidation}; "
+                f"reward={item.reward}; risk={item.risk}; reward/risk={item.reward_risk}; "
+                f"reward_risk_status={item.reward_risk_status}; entry_worth={item.entry_worth}"
+            )
+            if item.target_candidate is not None:
+                lines.append(
+                    f"- Frozen perpetual target candidate: {item.target_candidate.model_dump_json()}"
+                )
+            lines.append(
+                f"- Fixed-168h mark: {item.score.horizon_close.model_dump_json() if item.score.horizon_close else None}; "
+                f"invalidation-exit strategy: {item.score.strategy_exit.model_dump_json() if item.score.strategy_exit else None}"
+            )
+            if item.forecast.plan is not None:
+                lines.append(f"- Frozen costs: {item.forecast.plan.costs.model_dump_json()}")
+        text = "\n".join(lines)
+    return [("IX. Run Measurements", "9_measurements", [("Measurements", "measurements.md", text)])]
+
+
+def write_measurement_evidence(path: Path, context: ReportContext | None) -> None:
+    documents = {
+        "report_snapshot.json": context.snapshot if context else None,
+        "report_measurements.json": context,
+    }
+    for filename, value in documents.items():
+        destination = path / "evidence" / filename
+        if value is None:
+            destination.unlink(missing_ok=True)
+        else:
+            destination.parent.mkdir(exist_ok=True)
+            document = value.model_dump(mode="json")
+            if filename == "report_measurements.json":
+                document["forecast_worth_comparisons"] = [
+                    comparison_document(c) for c in context.forecast_worth_comparisons
+                ]
+                document["aggregate"].update(
+                    non_overlapping_count=context.aggregate.non_overlapping_count,
+                    net_hit_rate=str(context.aggregate.net_win_fraction)
+                    if context.aggregate.net_win_fraction is not None
+                    else None,
+                    mean_net_return=str(context.aggregate.mean_net_return)
+                    if context.aggregate.mean_net_return is not None
+                    else None,
+                )
+                for key in (
+                    "horizon_count",
+                    "strategy_count",
+                    "strategy_stopped_count",
+                    "horizon_mean_net_return",
+                    "strategy_mean_net_return",
+                ):
+                    value = getattr(context.aggregate, key)
+                    document["aggregate"][key] = str(value) if isinstance(value, Decimal) else value
+                for axis in ("horizon", "strategy"):
+                    value = getattr(context.aggregate, f"{axis}_net_win_fraction")
+                    document["aggregate"][f"{axis}_net_hit_rate"] = (
+                        str(value) if value is not None else None
+                    )
+                for score, serialized in zip(context.scores, document["scores"], strict=True):
+                    serialized["strategy_exit"] = (
+                        score.strategy_exit.model_dump(mode="json") if score.strategy_exit else None
+                    )
+            destination.write_text(json.dumps(document, sort_keys=True, indent=2), encoding="utf-8")

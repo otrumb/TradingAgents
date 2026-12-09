@@ -26,6 +26,11 @@ from tradingagents.report_language import (
     ReportLanguage,
     resolve_report_language,
 )
+from tradingagents.report_measurements import (
+    ReportContext,
+    measurement_parts,
+    write_measurement_evidence,
+)
 from tradingagents.report_research import compose_research, current_appendix_documents
 from tradingagents.spot_plan import render_spot_plan
 
@@ -137,7 +142,13 @@ def _report_parts(
 
 
 def write_report_tree(
-    final_state: dict, ticker: str, save_path, settings: dict | None = None, html: bool = True
+    final_state: dict,
+    ticker: str,
+    save_path,
+    settings: dict | None = None,
+    html: bool = True,
+    *,
+    report_context: ReportContext | None = None,
 ) -> Path:
     """Save a completed run's reports to ``save_path``; return the complete-report path.
 
@@ -152,10 +163,15 @@ def write_report_tree(
         final_state.get("asset_type"), (settings or {}).get("output_language")
     )
     parts = _report_parts(final_state, language)
+    if final_state.get("asset_type") == "crypto":
+        parts.extend(measurement_parts(report_context))
     artifacts = parts + (
         _section_parts(final_state) if final_state.get("asset_type") == "crypto" else []
     )
     save_path.mkdir(parents=True, exist_ok=True)
+    write_measurement_evidence(save_path, report_context)
+    if final_state.get("asset_type") != "crypto":
+        (save_path / "9_measurements" / "measurements.md").unlink(missing_ok=True)
     patterns = validate_patterns(final_state)
     pattern_path = save_path / "evidence" / "crypto_patterns.json"
     if patterns is None:

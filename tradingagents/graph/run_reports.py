@@ -6,6 +6,7 @@ import tradingagents
 from tradingagents.agents.rating import run_rating
 from tradingagents.dataflows.symbols import safe_ticker_component
 from tradingagents.llm_clients import tier_provider
+from tradingagents.report_measurements import report_context
 from tradingagents.reporting import write_report_tree
 
 
@@ -33,7 +34,18 @@ class RunReports:
         if save_path is None:
             save_path = self.default_report_path(ticker)
         return write_report_tree(
-            final_state, ticker, save_path, settings=self.run_settings(), html=html
+            final_state,
+            ticker,
+            save_path,
+            settings=self.run_settings(),
+            html=html,
+            report_context=report_context(
+                self.memory_log,
+                final_state,
+                getattr(self, "config", {}).get("forecast_cohort_min_sample", 5),
+            )
+            if final_state.get("asset_type") == "crypto"
+            else None,
         )
 
     def default_report_path(self, ticker) -> Path:
