@@ -1,12 +1,14 @@
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import tradingagents
 from tradingagents.agents.rating import run_rating
 from tradingagents.dataflows.symbols import safe_ticker_component
+from tradingagents.forecast_journal import run_facts
 from tradingagents.llm_clients import tier_provider
 from tradingagents.report_measurements import report_context
+from tradingagents.report_runs import ReportRunMetadata, latest_prior_run, write_run_metadata
 from tradingagents.reporting import write_report_tree
 
 
@@ -31,9 +33,29 @@ class RunReports:
         }
 
     def save_reports(self, final_state, ticker, save_path=None, html=True) -> Path:
+        created_at = datetime.now(UTC)
         if save_path is None:
             save_path = self.default_report_path(ticker)
-        return write_report_tree(
+        save_path = Path(save_path)
+        config = getattr(self, "config", {})
+        metadata = None
+        prior = None
+        if final_state.get("asset_type") == "crypto":
+            snapshot, _ = run_facts(final_state)
+            metadata = ReportRunMetadata(
+                schema_version=1,
+                ticker=ticker,
+                trade_date=snapshot.trade_date,
+                created_at=created_at,
+                snapshot=snapshot,
+            )
+            if config.get("results_dir") is not None:
+                prior = latest_prior_run(
+                    Path(config["results_dir"]) / "reports", save_path, metadata
+                )
+        # An incomplete rewrite must not leave an old completion marker discoverable.
+        (save_path / "evidence" / "report_run.json").unlink(missing_ok=True)
+        result = write_report_tree(
             final_state,
             ticker,
             save_path,
@@ -42,11 +64,15 @@ class RunReports:
             report_context=report_context(
                 self.memory_log,
                 final_state,
-                getattr(self, "config", {}).get("forecast_cohort_min_sample", 5),
+                config.get("forecast_cohort_min_sample", 5),
+                prior_run=prior,
             )
             if final_state.get("asset_type") == "crypto"
             else None,
         )
+        if metadata is not None:
+            write_run_metadata(save_path, metadata)
+        return result
 
     def default_report_path(self, ticker) -> Path:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

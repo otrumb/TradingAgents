@@ -9,6 +9,7 @@ import pytest
 from tests.test_crypto_forecast import STAMP, bar, forecast
 from tests.test_forecast_integration import state
 from tradingagents.dataflows.crypto_forecast_models import FuturesForecast
+from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchSeries, WatchSnapshot
 from tradingagents.dataflows.crypto_watch_scenario_models import TargetCandidate
 from tradingagents.memory import TradingMemoryLog
@@ -196,3 +197,56 @@ def test_report_evidence_keeps_horizon_compatibility_separate_from_stop(tmp_path
     assert parsed["Authority"] == "measurement-only"
     assert "Fixed-168h mark" in parsed
     assert "Invalidation-exit strategy" in parsed
+
+
+def test_current_wait_is_distinct_from_historical_wait_coverage(tmp_path: Path) -> None:
+    journal = TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")})
+    store(journal, forecast("long"))
+    context = report_context(journal, state())
+    assert context is not None and context.aggregate.wait_count == 0
+
+    text = measurement_parts(context)[0][2][0][2]
+    assert "Current Futures Watch: wait; reasons=" in text
+    assert (
+        "Historical forecast coverage: recorded=1; WAIT=0; directional=1; matured non-overlapping=1"
+        in text
+    )
+    assert "Historical outcomes: none matured" not in text
+    assert "Fixed-168h mark: count=1;" in text
+    assert "WAIT=0" in text
+    assert "None" not in text
+    assert "Fixed-168h mark: unavailable; invalidation-exit strategy: unavailable" in text
+    write_measurement_evidence(tmp_path, context)
+    evidence = json.loads((tmp_path / "evidence/report_measurements.json").read_text())
+    assert evidence["aggregate"]["wait_count"] == 0
+
+
+def test_directional_matured_measurements_show_metrics(tmp_path: Path) -> None:
+    journal = TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")})
+    store(journal, forecast())
+    current = state()
+    snapshot = WatchSnapshot.model_validate_json(current["crypto_futures_watch_evidence"])
+    hourly = snapshot.series[2]
+    touch = bar(STAMP, ("100", "120", "90", "120"))
+    snapshot = snapshot.model_copy(
+        update={
+            "series": (
+                *snapshot.series[:2],
+                hourly.model_copy(update={"candles": (touch, *hourly.candles[1:])}),
+            ),
+        }
+    )
+    current["crypto_futures_watch_evidence"] = snapshot.model_dump_json()
+    current.pop("crypto_futures_watch_data")
+    current["crypto_futures_watch_data"] = evaluate_watch(snapshot).model_dump_json()
+    context = report_context(journal, current)
+    assert context is not None
+
+    text = measurement_parts(context)[0][2][0][2]
+    assert (
+        "Historical forecast coverage: recorded=1; WAIT=0; directional=1; matured non-overlapping=1"
+        in text
+    )
+    assert "Fixed-168h mark: count=1;" in text
+    assert "Invalidation-exit strategy: count=1;" in text
+    assert "Historical outcomes: none matured" not in text

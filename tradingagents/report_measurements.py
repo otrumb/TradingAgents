@@ -5,6 +5,8 @@ from decimal import Context, Decimal, localcontext
 from pathlib import Path
 from typing import Literal, assert_never
 
+from pydantic import AwareDatetime
+
 from tradingagents.dataflows.crypto_forecast_cohorts import (
     CohortComparison,
     compare_matured_cohorts,
@@ -24,24 +26,37 @@ from tradingagents.forecast_cohort_reporting import (
 )
 from tradingagents.forecast_journal import prior_scores, run_facts
 from tradingagents.memory import TradingMemoryLog
-from tradingagents.report_delta import ReportDelta, ReportSnapshot, compare_prior_report
+from tradingagents.report_delta import (
+    ReportDelta,
+    ReportSnapshot,
+    compare_prior_report,
+    compare_report,
+)
 from tradingagents.report_entry_quality import EntryQuality as EntryQuality
+from tradingagents.report_runs import ReportRunMetadata
 
 
 class ReportContext(FrozenModel):
     authority: Literal["measurement-only"] = "measurement-only"
     snapshot: ReportSnapshot
     delta: ReportDelta | None
+    prior_run_created_at: AwareDatetime | None = None
+    delta_scope: Literal["same_trade_date", "prior_trade_date", "unavailable"] = "unavailable"
     entries: tuple[EntryQuality, ...]
     scores: tuple[ForecastScore, ...]
     aggregate: AggregateScore
     watch_details_delta_status: Literal["available", "unavailable_missing_comparable_watch_details"]
     coverage: Literal["exact_available_1h_only"] = "exact_available_1h_only"
     forecast_worth_comparisons: tuple[CohortComparison, ...] = ()
+    current_watch_reasons: tuple[str, ...] = ()
 
 
 def report_context(
-    journal: TradingMemoryLog, state: dict, forecast_cohort_min_sample: int = 5
+    journal: TradingMemoryLog,
+    state: dict,
+    forecast_cohort_min_sample: int = 5,
+    *,
+    prior_run: ReportRunMetadata | None = None,
 ) -> ReportContext | None:
     if state.get("asset_type") != "crypto":
         return None
@@ -121,7 +136,11 @@ def report_context(
                     entry_worth=worth,
                 )
             )
-    delta = compare_prior_report(current, history)
+    delta = (
+        compare_report(current, prior_run.snapshot)
+        if prior_run is not None
+        else compare_prior_report(current, history)
+    )
     symbol = f"{crypto_base(state['company_of_interest'])}USDT"
     cohort_rows = journal_cohort_rows(
         tuple(entry for entry in journal.load_entries() if entry["date"] < state["trade_date"]),
@@ -129,7 +148,16 @@ def report_context(
     )
     return ReportContext(
         snapshot=current,
+        current_watch_reasons=forecast.decision.reasons if forecast is not None else (),
         delta=delta,
+        prior_run_created_at=prior_run.created_at if prior_run is not None else None,
+        delta_scope=(
+            "same_trade_date"
+            if delta is not None and delta.previous_date == current.trade_date
+            else "prior_trade_date"
+            if delta is not None
+            else "unavailable"
+        ),
         entries=tuple(qualities),
         scores=scores,
         aggregate=aggregate_forecasts(scores),
@@ -148,6 +176,17 @@ def measurement_parts(context: ReportContext | None) -> list:
     else:
         aggregate = context.aggregate
         lines = ["- Authority: measurement-only", "- Prior-run delta: descriptive only"]
+        if context.snapshot.watch_action is not None:
+            lines.append(
+                f"- Current Futures Watch: {context.snapshot.watch_action}; reasons={','.join(context.current_watch_reasons) or 'unavailable'}"
+            )
+        lines.append(
+            f"- Historical forecast coverage: recorded={aggregate.total_count}; WAIT={aggregate.wait_count}; directional={aggregate.directional_count}; matured non-overlapping={aggregate.non_overlapping_count}"
+        )
+        lines.append(f"- Delta scope: {context.delta_scope}")
+        lines.append(
+            f"- Prior run created at: {context.prior_run_created_at.isoformat() if context.prior_run_created_at else 'unavailable'}"
+        )
         if context.delta is None:
             lines.append("- Prior-run delta: unavailable")
         else:
@@ -159,8 +198,10 @@ def measurement_parts(context: ReportContext | None) -> list:
                 "outlook_leaning",
             ):
                 value = getattr(context.delta, field)
+                previous = value.previous if value.previous is not None else "unavailable"
+                current = value.current if value.current is not None else "unavailable"
                 lines.append(
-                    f"- {field}: previous={value.previous}; current={value.current}; changed={value.changed}"
+                    f"- {field}: previous={previous}; current={current}; changed={value.changed}"
                 )
         details = context.delta.watch_details if context.delta is not None else None
         if details is None:
@@ -182,18 +223,24 @@ def measurement_parts(context: ReportContext | None) -> list:
                 lines.append(
                     f"- Watch {value.interval} {name}: change={change}; previous={previous}; current={current}"
                 )
+        lines.append("- Futures entry quality: watch-only; entry worth threshold reward/risk >= 2")
+        if aggregate.horizon_count == 0 and aggregate.strategy_count == 0:
+            lines.append("- Historical outcomes: none matured")
+        if aggregate.horizon_count or aggregate.strategy_count:
+            lines.extend(
+                [
+                    f"- Completed={aggregate.completed_count}; non-overlapping denominator={aggregate.non_overlapping_count}",
+                    f"- Fixed-168h mark: count={aggregate.horizon_count}; net hit rate={aggregate.horizon_net_win_fraction if aggregate.horizon_count else 'unavailable'}; mean net return={aggregate.horizon_mean_net_return if aggregate.horizon_count else 'unavailable'}",
+                    f"- Invalidation-exit strategy: count={aggregate.strategy_count}; stopped={aggregate.strategy_stopped_count}; net hit rate={aggregate.strategy_net_win_fraction if aggregate.strategy_count else 'unavailable'}; mean net return={aggregate.strategy_mean_net_return if aggregate.strategy_count else 'unavailable'}",
+                ]
+            )
         lines.extend(
-            [
-                "- Futures entry quality: watch-only; entry worth threshold reward/risk >= 2",
-                f"- Coverage: {context.coverage}; total={aggregate.total_count}; WAIT={aggregate.wait_count}; directional={aggregate.directional_count}",
-                f"- Completed={aggregate.completed_count}; non-overlapping denominator={aggregate.non_overlapping_count}",
-                f"- Fixed-168h mark: count={aggregate.horizon_count}; net hit rate={aggregate.horizon_net_win_fraction}; mean net return={aggregate.horizon_mean_net_return}",
-                f"- Invalidation-exit strategy: count={aggregate.strategy_count}; stopped={aggregate.strategy_stopped_count}; net hit rate={aggregate.strategy_net_win_fraction}; mean net return={aggregate.strategy_mean_net_return}",
-            ]
+            line.replace("=None", "=unavailable")
+            for line in comparison_lines(context.forecast_worth_comparisons)
         )
-        lines.extend(comparison_lines(context.forecast_worth_comparisons))
+        lines.append("- Forecast entry details: see measurements appendix")
         for item in context.entries:
-            lines.append(
+            detail = (
                 f"- {item.forecast.decision.symbol}: signal={item.signal_validity}; status={item.score.entry.status}; "
                 f"reference close={item.reference_close}; current close={item.current_close}; "
                 f"exact next open={item.score.entry.expected_open}; entry={item.score.entry.entry_price}; "
@@ -202,14 +249,22 @@ def measurement_parts(context: ReportContext | None) -> list:
                 f"reward={item.reward}; risk={item.risk}; reward/risk={item.reward_risk}; "
                 f"reward_risk_status={item.reward_risk_status}; entry_worth={item.entry_worth}"
             )
+            lines.append(detail.replace("=None", "=unavailable"))
             if item.target_candidate is not None:
                 lines.append(
                     f"- Frozen perpetual target candidate: {item.target_candidate.model_dump_json()}"
                 )
-            lines.append(
-                f"- Fixed-168h mark: {item.score.horizon_close.model_dump_json() if item.score.horizon_close else None}; "
-                f"invalidation-exit strategy: {item.score.strategy_exit.model_dump_json() if item.score.strategy_exit else None}"
+            horizon = (
+                item.score.horizon_close.model_dump_json()
+                if item.score.horizon_close
+                else "unavailable"
             )
+            strategy = (
+                item.score.strategy_exit.model_dump_json()
+                if item.score.strategy_exit
+                else "unavailable"
+            )
+            lines.append(f"- Fixed-168h mark: {horizon}; invalidation-exit strategy: {strategy}")
             if item.forecast.plan is not None:
                 lines.append(f"- Frozen costs: {item.forecast.plan.costs.model_dump_json()}")
         text = "\n".join(lines)
