@@ -213,6 +213,44 @@ tradingagents --ticker NVDA --date 2026-09-23 --analysts market,news,fundamental
 ```
 Each flag skips only its own question. Run without a terminal, a missing answer stops the run before it starts and names the flag or variable to set.
 
+### Daily crypto paper observation
+
+This schedule is for research observation only. It saves reports and journal entries, but places no orders: do not pass `--portfolio`. It uses the live CLI once per ticker because backtest multi-ticker mode is not a substitute for live observation.
+
+Set the chosen provider's key and these unattended-run variables in the scheduler account environment. Keep keys outside this README and outside command lines.
+
+```bash
+export OPENAI_API_KEY=...
+export TRADINGAGENTS_LLM_PROVIDER=openai
+export TRADINGAGENTS_QUICK_THINK_LLM=gpt-6-luna
+export TRADINGAGENTS_DEEP_THINK_LLM=gpt-6-sol
+export TRADINGAGENTS_OUTPUT_LANGUAGE=English
+export TRADINGAGENTS_MAX_DEBATE_ROUNDS=1
+export TRADINGAGENTS_MAX_RISK_ROUNDS=1
+export TRADINGAGENTS_FORECAST_COHORT_MIN_SAMPLE=5
+```
+
+Run daily at 00:15 UTC. Resolve the UTC date when the job starts. BTC-USD must succeed before ETH-USD starts:
+
+```bash
+tradingagents --ticker BTC-USD --date "$(date -u +%F)" --analysts crypto,market,news --save --no-show && \
+tradingagents --ticker ETH-USD --date "$(date -u +%F)" --analysts crypto,market,news --save --no-show
+```
+
+For cron, activate the project environment and escape `%`, which cron otherwise treats as a line break:
+
+```cron
+15 0 * * * . /path/to/TradingAgents/.venv/bin/activate && tradingagents --ticker BTC-USD --date "$(date -u +\%F)" --analysts crypto,market,news --save --no-show && tradingagents --ticker ETH-USD --date "$(date -u +\%F)" --analysts crypto,market,news --save --no-show
+```
+
+For Windows Task Scheduler, create one daily task at 00:15 UTC. Set **Program/script** to `powershell.exe` and **Add arguments** to the following, replacing `C:\path\to\TradingAgents`. Configure the required environment variables for the task account, not in its arguments.
+
+```powershell
+-NoProfile -NonInteractive -Command "$repo = 'C:\path\to\TradingAgents'; $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd'); & \"$repo\.venv\Scripts\python.exe\" -m cli.main --ticker BTC-USD --date $date --analysts crypto,market,news --save --no-show; if ($LASTEXITCODE -eq 0) { & \"$repo\.venv\Scripts\python.exe\" -m cli.main --ticker ETH-USD --date $date --analysts crypto,market,news --save --no-show; exit $LASTEXITCODE }; exit $LASTEXITCODE"
+```
+
+Do not allow overlapping runs. Configure cron or Task Scheduler to skip a new launch while a prior run is active. Retry a failed run by invoking its same ticker and launch date again. Journal records with the same ticker and date are idempotent; each saved report uses `results_dir/reports/<ticker>_<timestamp>`, so retries may create multiple report trees. The default `results_dir` is `~/.tradingagents/logs`. Each completed analysis also appends its research journal record to `~/.tradingagents/memory/trading_memory.md`, unless `TRADINGAGENTS_MEMORY_LOG_PATH` overrides it.
+
 At start-up the interactive CLI mentions a newer release and notices from Tauric Research. It checks at most once a day, in the background, and sends nothing about your runs; set `TRADINGAGENTS_NO_UPDATE_CHECK=1` to turn it off. Runs without a terminal never check.
 
 A saved report also includes `complete_report.html`, the report as one page with its sections listed beside the text, for reading in a browser, on a phone or in print. Answering the save question at the prompt also asks about the page and can open it in your browser; `--no-html` skips it, and so does `ta.save_reports(state, "NVDA", html=False)` from Python.
