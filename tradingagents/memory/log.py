@@ -7,6 +7,7 @@ from tradingagents.agents.rating import parse_rating
 from tradingagents.dataflows.files import locked
 from tradingagents.dataflows.settlement_models import SettlementOutcome
 from tradingagents.memory import journal_records as codec
+from tradingagents.memory.journal_extensions import merge_derived
 from tradingagents.memory.journal_outcomes import OutcomeUpdate, outcome_document
 
 
@@ -35,6 +36,7 @@ class TradingMemoryLog:
         rating: str | None = None,
         *,
         relative_signal: codec.JSONObject | None = None,
+        extensions: codec.JSONObject | None = None,
     ) -> None:
         """Append pending entry at end of propagate(). No LLM call.
 
@@ -54,10 +56,39 @@ class TradingMemoryLog:
                     rating,
                     final_trade_decision,
                     relative_signal=relative_signal,
+                    extensions=extensions,
                 )
             )
             with self._log_path.open("ab") as file:
                 file.write(entry)
+
+    def update_derived_extensions(
+        self, ticker: str, trade_date: str, extensions: codec.JSONObject
+    ) -> bool:
+        """Atomically add write-once facts to the first matching v2 record.
+
+        Return False for missing/legacy records or identical retries. Conflicting
+        updates raise ValueError without changing any physical record.
+        """
+        if not self._log_path or not self._log_path.exists():
+            return False
+        with locked(self._log_path):
+            records = codec.decode(self._log_path.read_bytes())
+            for index, record in enumerate(records):
+                entry = record.entry
+                if entry is None or entry["date"] != trade_date or entry["ticker"] != ticker:
+                    continue
+                if record.document is None:
+                    return False
+                document = merge_derived(record.document, extensions)
+                if document == record.document:
+                    return False
+                records[index] = codec.Record(codec.encode(document), entry, document)
+                tmp_path = self._log_path.with_suffix(".tmp")
+                tmp_path.write_bytes(b"".join(record.raw for record in records))
+                tmp_path.replace(self._log_path)
+                return True
+            return False
 
     def settling(self, wait: bool = True):
         """Hold the log for one settlement pass at a time, across threads and processes.

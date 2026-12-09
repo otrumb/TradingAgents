@@ -7,6 +7,12 @@ from dataclasses import dataclass
 from datetime import date as iso_date
 from typing import Final, NotRequired, TypedDict
 
+from tradingagents.memory.journal_extensions import (
+    KNOWN_EXTENSIONS,
+    ExtensionError,
+    validate_extension_identity,
+    validate_extensions,
+)
 from tradingagents.memory.journal_outcomes import (
     JSONObject as JSONObject,
     JSONValue as JSONValue,
@@ -42,6 +48,11 @@ class Entry(TypedDict):
     provenance: JSONValue
     outcome: JSONObject | None
     relative_signal: NotRequired[JSONObject]
+    report_snapshot: NotRequired[JSONObject]
+    futures_forecast: NotRequired[JSONObject]
+    futures_entry_assessment: NotRequired[JSONObject]
+    futures_entry_worth: NotRequired[JSONObject]
+    futures_outcome: NotRequired[JSONObject]
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +70,13 @@ def encode(document: JSONObject) -> bytes:
 
 
 def pending_document(
-    date: str, ticker: str, rating: str, decision: str, *, relative_signal: JSONObject | None = None
+    date: str,
+    ticker: str,
+    rating: str,
+    decision: str,
+    *,
+    relative_signal: JSONObject | None = None,
+    extensions: JSONObject | None = None,
 ) -> JSONObject:
     """Build the v2 pending contract; prose is always JSON string data."""
     document: JSONObject = {
@@ -75,6 +92,9 @@ def pending_document(
     }
     if relative_signal is not None:
         document["relative_signal"] = validate_relative_signal(relative_signal, rating)
+    if extensions is not None:
+        document.update(validate_extensions(extensions))
+    validate_extension_identity(document)
     return document
 
 
@@ -99,6 +119,11 @@ def _view(document: JSONObject) -> Entry | None:
     except ValueError:
         return None
     reflection = document.get("reflection")
+    try:
+        validate_extensions({key: document[key] for key in KNOWN_EXTENSIONS if key in document})
+        validate_extension_identity(document)
+    except ExtensionError:
+        return None
     if "relative_signal" in document:
         try:
             validate_relative_signal(document["relative_signal"], rating)
@@ -136,6 +161,9 @@ def _view(document: JSONObject) -> Entry | None:
     )
     if "relative_signal" in document:
         entry["relative_signal"] = document["relative_signal"]
+    for key in KNOWN_EXTENSIONS:
+        if key in document:
+            entry[key] = document[key]
     return entry
 
 
