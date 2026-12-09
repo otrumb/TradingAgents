@@ -159,6 +159,7 @@ def write_report_tree(
     absent from this run and disabled HTML. Other files and directories are kept.
     """
     save_path = Path(save_path)
+    (save_path / "evidence" / "report_run.json").unlink(missing_ok=True)
     language = resolve_report_language(
         final_state.get("asset_type"), (settings or {}).get("output_language")
     )
