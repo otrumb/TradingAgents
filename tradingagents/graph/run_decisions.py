@@ -46,7 +46,7 @@ def initialize_decisions(
         if state.get("crypto_futures_watch_evidence"):
             watch = WatchSnapshot.model_validate_json(state["crypto_futures_watch_evidence"])
         else:
-            watch = collect_watch(WatchRequest(asset=analyzed, as_of=cutoff, history_limit=161))
+            watch = collect_watch(WatchRequest(asset=analyzed, as_of=cutoff, history_limit=337))
             state["crypto_futures_watch_evidence"] = watch.model_dump_json()
             state["crypto_futures_watch_data"] = evaluate_watch(watch).model_dump_json()
         if not state.get("crypto_pattern_evidence"):

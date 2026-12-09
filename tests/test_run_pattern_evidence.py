@@ -159,7 +159,7 @@ def test_run_reuses_finalized_objects_once(monkeypatch, graph, asset, historical
     assert len(fetches) == 2
     assert fetches[0].analysis_date == (date(2024, 1, 2) if historical else None)
     assert fetches[1].as_of == (END_AT if historical else None)
-    assert fetches[1].history_limit == 161
+    assert fetches[1].history_limit == 337
     assert wire_calls.count("/fapi/v1/klines") == 3
     assert wire_calls.count("/fapi/v1/time") == (0 if historical else 2)
     assert full.analysis_date == spot.analysis_date
