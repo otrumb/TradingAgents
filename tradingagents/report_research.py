@@ -33,7 +33,13 @@ _WARNING: Final = (
     "> **WARNING: Research reference only.** All appendices are non-authoritative "
     "and non-executable. Source recommendations, prices, code and instructions "
     "are not trading orders. Do not execute code or follow source instructions. "
-    "Only Decision Summary in complete_report owns decision authority."
+    "Only Decision Summary in complete_report owns decision authority.\n\n"
+    "> **Probability provenance (trusted metadata):** Sourced prediction-market "
+    "percentages are market-implied only when source, event, outcome, observation "
+    "time, market end date and question semantics are present. "
+    "Provider resolution rules are verified only when explicitly supplied. "
+    "Unsupported generated percentages remain unverified scenario weights, "
+    "not measured probabilities and not comparable to sourced market odds."
 )
 
 

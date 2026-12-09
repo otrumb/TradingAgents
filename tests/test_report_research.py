@@ -75,6 +75,30 @@ def test_hostile_markup_remains_source_with_trusted_non_executable_metadata() ->
     }
 
 
+def test_probability_guidance_precedes_byte_preserved_source() -> None:
+    source = (
+        "AI scenario: bullish 65%, bearish 35%.  \r\n"
+        "Polymarket: Yes 76%; source=Polymarket; event=BTC touch; outcome=Yes; "
+        "observed-at=2026-12-09T12:34:56Z; resolution=2030-12-31; touch event.\r\n"
+        "đầy đủ\t\r\n"
+    )
+    document = AppendixDocument("Research", "2_research", "Bull", "bull.md", source)
+
+    result = compose_research([document])
+
+    assert result is not None
+    header, body = result.markdown.split("## Research\n", 1)
+    assert "Probability provenance (trusted metadata)" in header
+    assert "market-implied only when source, event, outcome, observation time" in header
+    assert "market end date and question semantics are present" in header
+    assert "Provider resolution rules are verified only when explicitly supplied" in header
+    assert "Unsupported generated percentages remain unverified" in header
+    assert "unverified scenario weights" in header
+    assert "not measured probabilities and not comparable to sourced market odds" in header
+    assert result.appendices[0].text.encode("utf-8") == source.encode("utf-8")
+    assert body.encode("utf-8").endswith(source.encode("utf-8"))
+
+
 def test_only_declared_current_parts_are_used_despite_stale_files_and_notes(tmp_path: Path) -> None:
     folder = tmp_path / "1_analysts"
     folder.mkdir()
