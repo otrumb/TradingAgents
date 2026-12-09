@@ -197,4 +197,13 @@ class WatchDecision(FrozenModel):
             or self.hypothetical.observable_at != self.observable_at
         ):
             raise ContextContractError(field="watch hypothetical alignment")
+        candidate = self.hypothetical.target_candidate
+        if candidate is not None:
+            reference = self.latest_closes[2]
+            if candidate.source != self.source or candidate.symbol != self.symbol:
+                raise ContextContractError(field="watch target identity")
+            if reference is None or not (
+                candidate.price > reference if self.bias == "long" else candidate.price < reference
+            ):
+                raise ContextContractError(field="watch target favorable price")
         return self

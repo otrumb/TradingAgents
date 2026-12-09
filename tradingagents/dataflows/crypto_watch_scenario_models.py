@@ -1,12 +1,13 @@
 """Canonical hypothetical watch-only scenario and cost provenance; never orders."""
 
+from datetime import timedelta
 from decimal import Context, Decimal, localcontext
 from typing import Annotated, Literal, Self, assert_never
 
 from pydantic import AwareDatetime, Field, model_validator
 
 from .crypto_models import ContextContractError, FrozenModel
-from .crypto_spot_models import PositivePrice
+from .crypto_spot_models import PositivePrice, SpotSymbol
 
 Rate = Annotated[Decimal, Field(ge=0, le=1, allow_inf_nan=False)]
 
@@ -23,6 +24,28 @@ class WatchCosts(FrozenModel):
     funding_rule: Literal["prorated closed holding bars / 8; debit both directions"] = (
         "prorated closed holding bars / 8; debit both directions"
     )
+
+
+class TargetCandidate(FrozenModel):
+    """Decision-time perpetual extreme; not an executable profit target."""
+
+    source: Literal["https://fapi.binance.com"] = "https://fapi.binance.com"
+    market: Literal["USD-M perpetual"] = "USD-M perpetual"
+    symbol: SpotSymbol
+    interval: Literal["4h"] = "4h"
+    price: PositivePrice
+    open_time: AwareDatetime
+    close_time: AwareDatetime
+    basis: Literal["high", "low"]
+    rule: Literal[
+        "nearest favorable extreme of last 20 finalized 4h candles; latest close breaks ties"
+    ] = "nearest favorable extreme of last 20 finalized 4h candles; latest close breaks ties"
+
+    @model_validator(mode="after")
+    def valid_candle_time(self) -> Self:
+        if self.close_time != self.open_time + timedelta(hours=4, milliseconds=-1):
+            raise ContextContractError(field="watch target candle time")
+        return self
 
 
 class HypotheticalPlan(FrozenModel):
@@ -46,6 +69,7 @@ class HypotheticalPlan(FrozenModel):
     )
     expiry_closed_1h_bars: Literal[168] = 168
     profit_target: None = None
+    target_candidate: TargetCandidate | None = None
     costs: WatchCosts = WatchCosts()
 
     @model_validator(mode="after")
@@ -54,6 +78,12 @@ class HypotheticalPlan(FrozenModel):
             raise ContextContractError(field="hypothetical swing provenance")
         if self.decision_as_of > self.observable_at:
             raise ContextContractError(field="hypothetical observable order")
+        if self.target_candidate is not None:
+            if self.target_candidate.close_time >= self.decision_as_of:
+                raise ContextContractError(field="hypothetical target causality")
+            expected_basis = "high" if self.direction == "long" else "low"
+            if self.target_candidate.basis != expected_basis:
+                raise ContextContractError(field="hypothetical target direction")
         return self
 
 

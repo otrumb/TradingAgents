@@ -18,7 +18,7 @@ from .crypto_watch_models import (
     WatchSnapshot,
 )
 from .crypto_watch_report import render_watch_details
-from .crypto_watch_scenario_models import HypotheticalPlan
+from .crypto_watch_scenario_models import HypotheticalPlan, TargetCandidate
 
 
 class _Evidence(TypedDict):
@@ -127,6 +127,30 @@ def evaluate_watch(snapshot: WatchSnapshot) -> WatchDecision:
     four = decision_snapshot.series[1].candles
     if cutoff is None or decision_snapshot.observable_at is None:
         raise ContextContractError(field="watch aligned cutoff")
+    reference = decision_snapshot.series[2].candles[-1].close
+    match bias:
+        case "long":
+            basis = "high"
+            favorable = [(c.high, c) for c in four[-20:] if c.high > reference]
+        case "short":
+            basis = "low"
+            favorable = [(c.low, c) for c in four[-20:] if c.low < reference]
+        case unreachable:
+            assert_never(unreachable)
+    candidate = None
+    if favorable:
+        price, candle = min(
+            favorable, key=lambda item: (abs(item[0] - reference), cutoff - item[1].close_time)
+        )
+        candidate = TargetCandidate(
+            source=decision_snapshot.source,
+            market=decision_snapshot.market,
+            symbol=decision_snapshot.symbol,
+            price=price,
+            open_time=candle.open_time,
+            close_time=candle.close_time,
+            basis=basis,
+        )
     plan = HypotheticalPlan(
         direction=bias,
         decision_as_of=cutoff,
@@ -137,6 +161,7 @@ def evaluate_watch(snapshot: WatchSnapshot) -> WatchDecision:
         swing_start=four[-4].open_time,
         swing_end=four[-2].close_time,
         confirmed_at=four[-1].close_time,
+        target_candidate=candidate,
     )
     return WatchDecision(**evidence, **signals, action=action, hypothetical=plan)
 

@@ -1,5 +1,6 @@
 import json
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -76,6 +77,7 @@ def test_wait_conditions_block_direction(watch_wire, case, reason):
     decision = evaluate_watch(collect_watch(WatchRequest(asset="BTC", timeout_seconds=7)))
     assert decision.action == "wait"
     assert decision.reasons == (reason,)
+    assert decision.hypothetical is None
 
 
 @pytest.mark.parametrize("interval,hours", [("1d", 48), ("4h", 8), ("1h", 2)])
@@ -138,3 +140,48 @@ def test_strict_setup_and_trigger_rules(watch_wire, direction, mutation, reason)
             watch_wire["rows"]["1h"] = wire_rows("1h", -direction)
     decision = evaluate_watch(collect_watch(WatchRequest(asset="BTC", timeout_seconds=7)))
     assert decision.reasons == (reason,)
+
+
+@pytest.mark.parametrize("direction,signal,extreme", [(1, "long", 2), (-1, "short", 3)])
+def test_target_uses_nearest_strict_extreme_in_last_twenty_with_latest_tie(
+    watch_wire, direction, signal, extreme
+):
+    watch_wire["rows"] = {i: wire_rows(i, direction) for i in DURATIONS}
+    four = watch_wire["rows"]["4h"]
+    for row in four[:-2]:
+        row[extreme] = str(260 if direction > 0 else 140)
+    four[-1][extreme] = str(260 if direction > 0 else 140)
+    reference = Decimal(246 if direction > 0 else 154)
+    price = reference + direction * 4
+    four[-21][extreme] = str(reference + direction)
+    four[-12][extreme] = str(reference)
+    four[-10][extreme] = four[-8][extreme] = str(price)
+    snapshot = collect_watch(WatchRequest(asset="BTC", as_of=CUTOFF, timeout_seconds=7))
+
+    decision = evaluate_watch(snapshot)
+
+    assert decision.action == f"consider_{signal}"
+    candidate = decision.hypothetical.target_candidate
+    assert candidate.price == price
+    assert candidate.open_time == snapshot.series[1].candles[-8].open_time
+    assert candidate.close_time == snapshot.series[1].candles[-8].close_time
+    assert candidate.basis == ("high" if direction > 0 else "low")
+    assert (candidate.source, candidate.market, candidate.symbol, candidate.interval) == (
+        "https://fapi.binance.com",
+        "USD-M perpetual",
+        "BTCUSDT",
+        "4h",
+    )
+    assert decision.hypothetical.profit_target is None
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_directional_plan_without_favorable_extreme_has_no_candidate(watch_wire, direction):
+    watch_wire["rows"] = {i: wire_rows(i, direction) for i in DURATIONS}
+    for row in watch_wire["rows"]["1h"]:
+        row[1:5] = [str(Decimal(value) + direction * 54) for value in row[1:5]]
+
+    decision = evaluate_watch(collect_watch(WatchRequest(asset="BTC", timeout_seconds=7)))
+
+    assert decision.action == ("consider_long" if direction > 0 else "consider_short")
+    assert decision.hypothetical.target_candidate is None

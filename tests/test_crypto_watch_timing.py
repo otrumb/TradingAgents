@@ -188,3 +188,58 @@ def test_outcome_rejects_naive_or_pre_observable_evaluation(as_of: datetime) -> 
     )
     with pytest.raises(ContextContractError, match="hypothetical future scope"):
         evaluate_hypothetical(delayed, future(), as_of)
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("source", "https://api.binance.com"),
+        ("market", "Spot"),
+        ("symbol", "ETHUSDT"),
+        ("basis", "low"),
+        ("interval", "1h"),
+        ("price", "246"),
+        ("price", "245"),
+        ("close_time", CUTOFF),
+        ("close_time", CUTOFF + MS),
+        ("open_time", CUTOFF),
+        ("open_time", CUTOFF.replace(tzinfo=None)),
+    ],
+)
+def test_decision_rejects_forged_target_provenance(watch_wire, field, value):
+    decision = evaluate_watch(collect_watch(WatchRequest(asset="BTC", timeout_seconds=7)))
+    data = decision.model_dump()
+    data["hypothetical"]["target_candidate"][field] = value
+    if field == "close_time":
+        data["hypothetical"]["target_candidate"]["open_time"] = value - timedelta(
+            hours=4, milliseconds=-1
+        )
+
+    with pytest.raises(ValidationError):
+        WatchDecision.model_validate(data)
+
+
+def test_legacy_plan_without_target_candidate_remains_valid():
+    data = plan().model_dump()
+    data.pop("target_candidate")
+
+    restored = HypotheticalPlan.model_validate(data)
+
+    assert restored.target_candidate is None
+
+
+@pytest.mark.parametrize("offset,expected", [(0, "245"), (1, "247")])
+def test_target_excludes_candle_at_cutoff(watch_wire, offset, expected):
+    cutoff = CUTOFF - MS + offset * MS
+    watch_wire["end"] = (cutoff - EPOCH) // MS - 1
+    older = watch_wire["rows"]["1d"][0].copy()
+    older[0] -= 86400000
+    older[6] -= 86400000
+    watch_wire["rows"]["1d"].insert(0, older)
+    watch_wire["rows"]["4h"][-3][3] = "1"
+    snapshot = collect_watch(WatchRequest(asset="BTC", as_of=cutoff, timeout_seconds=7))
+
+    decision = evaluate_watch(snapshot)
+
+    assert str(decision.hypothetical.target_candidate.price) == expected
+    assert decision.hypothetical.target_candidate.close_time < cutoff
