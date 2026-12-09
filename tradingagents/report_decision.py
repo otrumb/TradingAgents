@@ -1,5 +1,7 @@
 """Validate deterministic state and render its report summary."""
 
+from decimal import Decimal
+
 from tradingagents.agents.rating import run_rating
 from tradingagents.crypto_pattern_report import pattern_sources, validate_patterns
 from tradingagents.dataflows.crypto_models import ContextContractError
@@ -44,7 +46,7 @@ def decision_summary(
     )
     watch = (
         WatchDecision.model_validate_json(state["crypto_futures_watch_data"])
-        if state.get("crypto_futures_watch_data")
+        if snapshot is not None and state.get("crypto_futures_watch_data")
         else None
     )
     if allocation is not None and (
@@ -186,11 +188,23 @@ def _vietnamese_summary(
                 and condition.name == f"{watch.bias}:close_{relation}_prior_20_{boundary}"
             ):
                 level = "đỉnh" if watch.bias == "long" else "đáy"
+                required = {
+                    ">": "trên",
+                    "<": "dưới",
+                    ">=": "trên hoặc bằng",
+                    "<=": "dưới hoặc bằng",
+                }[condition.comparison]
+                observed_relation = _vietnamese_relation(
+                    Decimal(condition.observed), Decimal(condition.threshold)
+                )
                 lines.append(
                     f"- Quan sát 1h: {watch.asset} {'đã phá' if condition.met else 'chưa phá'} {level} 20 nến trước; "
-                    f"kích hoạt {watch.bias} {'đã đạt' if condition.met else 'chưa đạt'} "
-                    f"({condition.observed} {condition.comparison} {condition.threshold})."
+                    f"giá đóng cửa {condition.observed} {observed_relation} ngưỡng {watch.bias} "
+                    f"{condition.threshold}; cần đóng {required} ngưỡng; "
+                    f"điều kiện {watch.bias} 1h {'đã đạt' if condition.met else 'chưa đạt'}."
                 )
+                if watch.action == "wait" and "missing_setup" in watch.reasons:
+                    lines[-1] += " Futures Watch vẫn WAIT vì thiết lập 4h chưa đạt."
     status = futures.watch_data_status
     from tradingagents.report_futures_outlook import vietnamese_watch_data_status
 
@@ -201,6 +215,14 @@ def _vietnamese_summary(
     lines.append(f"- Nhịp quan sát: {vietnamese_review_point(futures.observation_cadence)}")
     lines.append(f"- Lần xem xét kịch bản: {vietnamese_review_point(futures.review_point)}")
     return "\n".join(lines)
+
+
+def _vietnamese_relation(observed: Decimal, threshold: Decimal) -> str:
+    if observed > threshold:
+        return "trên"
+    if observed < threshold:
+        return "dưới"
+    return "bằng"
 
 
 def _relative_lines(facts: RelativeSummaryFacts, language: ReportLanguage) -> list[str]:

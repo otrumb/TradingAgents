@@ -110,13 +110,29 @@ def test_complete_watch_keeps_data_sufficiency_separate_from_failed_ai(
         f"wait; 1d {watch.bias}; 4h {watch.setup}; 1h {watch.trigger}"
     )
     condition = next(c for c in watch.conditions if c.name == "short:close_below_prior_20_low")
-    comparison = re.search(r"\((\d+) (<) (\d+)\)", futures["Quan sát 1h"])
-    assert comparison is not None
-    assert comparison.groups() == (
-        str(condition.observed),
-        condition.comparison,
-        str(condition.threshold),
-    )
+    observation = futures["Quan sát 1h"]
+    assert "cần đóng dưới ngưỡng" in observation
+    if condition.met:
+        assert (
+            f"giá đóng cửa {condition.observed} dưới ngưỡng short {condition.threshold}"
+            in observation
+        )
+        assert "điều kiện short 1h đã đạt" in observation
+    else:
+        assert (
+            f"giá đóng cửa {condition.observed} trên ngưỡng short {condition.threshold}"
+            in observation
+        )
+        assert "điều kiện short 1h chưa đạt" in observation
+        assert "dưới ngưỡng short" not in observation
+    if asset == "BTC":
+        assert condition.met
+        assert condition.observed == Decimal("154")
+        assert condition.threshold == Decimal("155")
+        assert "Futures Watch vẫn WAIT vì thiết lập 4h chưa đạt" in observation
+    else:
+        assert "Thiết lập còn thiếu" not in futures
+        assert "Futures Watch vẫn WAIT vì thiết lập 4h chưa đạt" not in observation
     assert not any(key.startswith("ETHBTC") for key in futures)
     if asset == "ETH":
         relative = parsed["Tương quan ETH/BTC"]
@@ -141,3 +157,21 @@ def test_complete_watch_keeps_data_sufficiency_separate_from_failed_ai(
             mode="json"
         )
     assert state == before
+
+
+@pytest.mark.parametrize(
+    ("observed", "threshold", "relation"),
+    [
+        ("1413.42", "1406.21", "trên"),
+        ("1400", "1406.21", "dưới"),
+        ("1406.21", "1406.21", "bằng"),
+    ],
+)
+def test_vietnamese_watch_trigger_describes_observed_relation(
+    observed: str,
+    threshold: str,
+    relation: str,
+) -> None:
+    from tradingagents.report_decision import _vietnamese_relation
+
+    assert _vietnamese_relation(Decimal(observed), Decimal(threshold)) == relation
