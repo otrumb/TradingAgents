@@ -28,6 +28,7 @@ def test_no_env_uses_built_in_defaults(monkeypatch):
     assert config["checkpoint_enabled"] is False
     assert config["holding_period_days"] == 5
     assert config["crypto_holding_period_days"] == 7
+    assert config["forecast_cohort_min_sample"] == 5
 
 
 def test_string_overrides(monkeypatch):
@@ -52,6 +53,7 @@ def test_int_coercion(monkeypatch):
         TRADINGAGENTS_MAX_DEBATE_ROUNDS="3",
         TRADINGAGENTS_MAX_RISK_ROUNDS="2",
         TRADINGAGENTS_CRYPTO_HOLDING_PERIOD_DAYS="10",
+        TRADINGAGENTS_FORECAST_COHORT_MIN_SAMPLE="8",
     )
     assert config["max_debate_rounds"] == 3
     assert isinstance(config["max_debate_rounds"], int)
@@ -59,6 +61,8 @@ def test_int_coercion(monkeypatch):
     assert isinstance(config["max_risk_discuss_rounds"], int)
     assert config["crypto_holding_period_days"] == 10
     assert isinstance(config["crypto_holding_period_days"], int)
+    assert config["forecast_cohort_min_sample"] == 8
+    assert isinstance(config["forecast_cohort_min_sample"], int)
 
 
 # fmt: off
@@ -126,6 +130,13 @@ def test_invalid_int_raises(monkeypatch):
     """Garbage int values should surface a ValueError at import, not silently misconfigure."""
     monkeypatch.setenv("TRADINGAGENTS_MAX_DEBATE_ROUNDS", "not-a-number")
     with pytest.raises(ValueError, match="TRADINGAGENTS_MAX_DEBATE_ROUNDS"):
+        default_config_module.build_default_config()
+
+
+@pytest.mark.parametrize("raw", ["0", "-1"])
+def test_non_positive_forecast_cohort_sample_raises(monkeypatch, raw):
+    monkeypatch.setenv("TRADINGAGENTS_FORECAST_COHORT_MIN_SAMPLE", raw)
+    with pytest.raises(ValueError, match="forecast_cohort_min_sample must be > 0"):
         default_config_module.build_default_config()
 
 

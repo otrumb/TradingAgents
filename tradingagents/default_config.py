@@ -24,6 +24,7 @@ _ENV_OVERRIDES = {
     "TRADINGAGENTS_CHECKPOINT_ENABLED":   "checkpoint_enabled",
     "TRADINGAGENTS_BENCHMARK_TICKER":     "benchmark_ticker",
     "TRADINGAGENTS_CRYPTO_HOLDING_PERIOD_DAYS": "crypto_holding_period_days",
+    "TRADINGAGENTS_FORECAST_COHORT_MIN_SAMPLE": "forecast_cohort_min_sample",
     "TRADINGAGENTS_TEMPERATURE":          "temperature",
     "TRADINGAGENTS_LLM_MAX_RETRIES":      "llm_max_retries",
     "TRADINGAGENTS_MAX_TOKENS":           "max_tokens",
@@ -83,7 +84,7 @@ def build_default_config() -> dict:
     the environment as it is now.
     """
     # fmt: off
-    return _apply_env_overrides({
+    config = _apply_env_overrides({
         "results_dir": os.getenv("TRADINGAGENTS_RESULTS_DIR") or os.path.join(_TRADINGAGENTS_HOME, "logs"),
         "data_cache_dir": os.getenv("TRADINGAGENTS_CACHE_DIR") or os.path.join(_TRADINGAGENTS_HOME, "cache"),
         "memory_log_path": os.getenv("TRADINGAGENTS_MEMORY_LOG_PATH") or os.path.join(_TRADINGAGENTS_HOME, "memory", "trading_memory.md"),
@@ -182,6 +183,7 @@ def build_default_config() -> dict:
         # decision's outcome is measured, for reflection and for the backtest figures.
         "holding_period_days": 5,
         "crypto_holding_period_days": 7,
+        "forecast_cohort_min_sample": 5,
         "benchmark_ticker": None,
         "benchmark_map": {
             ".NS":  "^NSEI",       # NSE India (Nifty 50)
@@ -209,6 +211,12 @@ def build_default_config() -> dict:
 
     })
     # fmt: on
+    if config["forecast_cohort_min_sample"] <= 0:
+        raise ValueError(
+            "forecast_cohort_min_sample must be > 0, "
+            f"got {config['forecast_cohort_min_sample']}"
+        )
+    return config
 
 
 DEFAULT_CONFIG = build_default_config()
