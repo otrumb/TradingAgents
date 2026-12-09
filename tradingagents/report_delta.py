@@ -180,6 +180,11 @@ def compare_prior_report(
             previous = candidate
     if previous is None:
         return None
+    return compare_report(current, previous)
+
+
+def compare_report(current: ReportSnapshot, previous: ReportSnapshot) -> ReportDelta:
+    """Compare a selected run independently of journal trade-date ordering."""
     return ReportDelta(
         ticker=current.ticker,
         previous_date=previous.trade_date,
