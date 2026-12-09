@@ -3,8 +3,10 @@ ranking, formatting, graceful degradation, and router integration.
 
 All API access is mocked, so these run without a network connection.
 """
+
 import copy
 import unittest
+from datetime import UTC, datetime
 from unittest import mock
 
 import pytest
@@ -36,8 +38,16 @@ _SEARCH = {
     "events": [
         {
             "markets": [
-                _market("Open big?", 0.76, volume=5_000_000, end_date="2030-12-31T00:00:00Z", wk=-0.045),
-                _market("Resolved already?", 1.0, volume=9_000_000, end_date="2030-12-31T00:00:00Z", closed=True),
+                _market(
+                    "Open big?", 0.76, volume=5_000_000, end_date="2030-12-31T00:00:00Z", wk=-0.045
+                ),
+                _market(
+                    "Resolved already?",
+                    1.0,
+                    volume=9_000_000,
+                    end_date="2030-12-31T00:00:00Z",
+                    closed=True,
+                ),
                 _market("Past event?", 0.5, volume=8_000_000, end_date="2020-01-01T00:00:00Z"),
                 _market("Open small?", 0.30, volume=1_000, end_date="2030-06-30T00:00:00Z"),
             ]
@@ -54,7 +64,7 @@ class PolymarketFilterTests(unittest.TestCase):
         self.assertIn("Open big?", out)
         self.assertIn("Open small?", out)
         self.assertNotIn("Resolved already?", out)  # closed
-        self.assertNotIn("Past event?", out)         # endDate in the past
+        self.assertNotIn("Past event?", out)  # endDate in the past
 
     def test_ranked_by_volume(self):
         with mock.patch.object(polymarket, "_request", return_value=_SEARCH):
@@ -75,17 +85,34 @@ class PolymarketFormatTests(unittest.TestCase):
             out = polymarket.get_prediction_markets("anything", limit=10)
         self.assertIn("Yes 76%", out)
         self.assertIn("$5,000,000 volume", out)
-        self.assertIn("resolves 2030-12-31", out)
+        self.assertIn("market end date: 2030-12-31", out)
         self.assertIn("1-week -4.5pp", out)  # -0.045 -> -4.5pp
 
     def test_a_long_shot_is_not_shown_as_impossible_or_certain(self):
-        search = {"events": [{"markets": [
-            _market("Long shot?", 0.003, volume=2_000, end_date="2030-12-31T00:00:00Z"),
-            _market("Near certain?", 0.997, volume=1_000, end_date="2030-12-31T00:00:00Z"),
-            _market("Tick from zero?", 0.0005, volume=900, end_date="2030-12-31T00:00:00Z"),
-            _market("Tick from one?", 0.9995, volume=800, end_date="2030-12-31T00:00:00Z"),
-            _market("All but settled?", 0.9999999, volume=700, end_date="2030-12-31T00:00:00Z"),
-        ]}]}
+        search = {
+            "events": [
+                {
+                    "markets": [
+                        _market("Long shot?", 0.003, volume=2_000, end_date="2030-12-31T00:00:00Z"),
+                        _market(
+                            "Near certain?", 0.997, volume=1_000, end_date="2030-12-31T00:00:00Z"
+                        ),
+                        _market(
+                            "Tick from zero?", 0.0005, volume=900, end_date="2030-12-31T00:00:00Z"
+                        ),
+                        _market(
+                            "Tick from one?", 0.9995, volume=800, end_date="2030-12-31T00:00:00Z"
+                        ),
+                        _market(
+                            "All but settled?",
+                            0.9999999,
+                            volume=700,
+                            end_date="2030-12-31T00:00:00Z",
+                        ),
+                    ]
+                }
+            ]
+        }
         with mock.patch.object(polymarket, "_request", return_value=search):
             out = polymarket.get_prediction_markets("anything", limit=10)
         for odds in ("Yes 0.3%", "Yes 99.7%", "Yes 0.05%", "Yes 99.95%", "Yes 99.99999%"):
@@ -102,6 +129,67 @@ class PolymarketFormatTests(unittest.TestCase):
         with mock.patch.object(polymarket, "_request", return_value={"events": []}):
             out = polymarket.get_prediction_markets("obscure ticker", limit=6)
         self.assertIn("No open prediction markets", out)
+
+
+@pytest.mark.parametrize(
+    ("question", "semantics"),
+    [
+        ("Will BTC HIT $100k?", "touch event"),
+        ("Will BTC reach $100k?", "touch event"),
+        ("Will BTC touch $100k?", "touch event"),
+        ("Will BTC close above $100k?", "unspecified"),
+        ("Will White House approve BTC reserves?", "unspecified"),
+    ],
+)
+def test_sourced_rows_include_one_observation_and_question_semantics(
+    question: str,
+    semantics: str,
+) -> None:
+    observed = datetime(2026, 12, 9, 12, 34, 56, tzinfo=UTC)
+    search = {
+        "events": [
+            {
+                "markets": [
+                    _market(question, 0.76, volume=5_000, end_date="2030-12-31T00:00:00Z"),
+                    _market("Other event?", 0.30, volume=1_000, end_date="2030-06-30T00:00:00Z"),
+                ]
+            }
+        ]
+    }
+    with (
+        mock.patch.object(polymarket, "_request", return_value=search),
+        mock.patch.object(polymarket, "datetime", wraps=datetime) as clock,
+    ):
+        clock.now.return_value = observed
+        out = polymarket.get_prediction_markets("hit reach touch", limit=10)
+
+    rows = [line for line in out.splitlines() if line.startswith("- ")]
+    assert len(rows) == 2
+    for row in rows:
+        assert "source=Polymarket" in row
+        assert "observed-at UTC: 2026-12-09T12:34:56Z" in row
+    assert f"Event: {question}" in rows[0]
+    assert "outcome: Yes 76%" in rows[0]
+    assert "market end date: 2030-12-31" in rows[0]
+    assert f"question semantics: {semantics}" in rows[0]
+    assert "question semantics: unspecified" in rows[1]
+    assert "observed-at UTC: 2026-12-09T12:34:56Z" in out.split("\n\n", 1)[0]
+    clock.now.assert_called_once_with(UTC)
+
+
+def test_missing_market_end_date_is_explicitly_unavailable() -> None:
+    search = {
+        "events": [
+            {
+                "markets": [
+                    _market("Undated event?", 0.5, volume=1_000, end_date=None),
+                ]
+            }
+        ]
+    }
+    with mock.patch.object(polymarket, "_request", return_value=search):
+        out = polymarket.get_prediction_markets("anything")
+    assert "market end date: unavailable" in out
 
 
 @pytest.mark.unit

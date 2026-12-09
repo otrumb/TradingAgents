@@ -9,9 +9,11 @@ Uses Polymarket's public Gamma API (https://gamma-api.polymarket.com) — no key
 no auth. Each market's ``outcomePrices`` are the implied probabilities of its
 outcomes (a "Yes" at 0.76 means the market prices a 76% chance).
 """
+
 import json
 import logging
 import math
+import re
 from datetime import UTC, datetime
 
 import requests
@@ -30,9 +32,7 @@ DEFAULT_LIMIT = 6
 
 
 def _request(path: str, params: dict) -> dict:
-    response = requests.get(
-        f"{GAMMA_BASE}/{path}", params=params, timeout=REQUEST_TIMEOUT
-    )
+    response = requests.get(f"{GAMMA_BASE}/{path}", params=params, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     return response.json()
 
@@ -71,6 +71,7 @@ def _is_forward_looking(market: dict, now: datetime) -> bool:
 def _odds(prob: float) -> str:
     """A probability as a percentage; within 1% of 0 or 100 its distance from
     there keeps two significant digits, so 0.05% is not 0% and 99.95% not 100%."""
+
     def decimals(distance: float) -> int:
         return 1 - math.floor(math.log10(distance))
 
@@ -83,7 +84,9 @@ def _odds(prob: float) -> str:
     return f"{prob:.0%}"
 
 
-def get_prediction_markets(topic: str, limit: int | None = None, as_of_date: str | None = None) -> str:
+def get_prediction_markets(
+    topic: str, limit: int | None = None, as_of_date: str | None = None
+) -> str:
     """Return live prediction-market probabilities for an event topic.
 
     Args:
@@ -118,6 +121,7 @@ def get_prediction_markets(topic: str, limit: int | None = None, as_of_date: str
         )
 
     now = datetime.now(UTC)
+    observed_at = now.isoformat().replace("+00:00", "Z")
     candidates = [
         m
         for event in data.get("events", [])
@@ -128,9 +132,11 @@ def get_prediction_markets(topic: str, limit: int | None = None, as_of_date: str
 
     header = (
         f'## Polymarket prediction markets: "{topic}"\n'
-        f"Live, market-implied probabilities (higher traded volume = deeper, "
-        f"more reliable). A probability is the crowd's priced odds of the event, "
-        f"not a forecast you should take as certain.\n\n"
+        f"Source=Polymarket; observed-at UTC: {observed_at}.\n"
+        "Live, market-implied outcome odds under each market's resolution rules, "
+        "not measured probabilities or certain forecasts. Market end dates and "
+        "question semantics do not verify provider resolution rules; touch events "
+        "do not imply price at resolution.\n\n"
     )
 
     if not candidates:
@@ -150,16 +156,20 @@ def get_prediction_markets(topic: str, limit: int | None = None, as_of_date: str
             continue
         label = outcomes[0] if outcomes else "Yes"
         volume = m.get("volumeNum") or 0
-        end_date = (m.get("endDate") or "")[:10]
-        wk = m.get("oneWeekPriceChange")
-        wk_str = (
-            f", 1-week {wk * 100:+.1f}pp"
-            if isinstance(wk, (int, float)) and wk
-            else ""
+        end_date = (m.get("endDate") or "")[:10] or "unavailable"
+        question = m.get("question") or "unavailable"
+        semantics = (
+            "touch event"
+            if re.search(r"\b(hit|reach|touch)\b", question, re.IGNORECASE)
+            else "unspecified"
         )
+        wk = m.get("oneWeekPriceChange")
+        wk_str = f", 1-week {wk * 100:+.1f}pp" if isinstance(wk, (int, float)) and wk else ""
         lines.append(
-            f"- **{m.get('question')}** — {label} {_odds(prob)} "
-            f"(${volume:,.0f} volume, resolves {end_date}{wk_str})"
+            f"- **Event: {question}** — outcome: {label} {_odds(prob)} "
+            f"(${volume:,.0f} volume{wk_str}); source=Polymarket; "
+            f"observed-at UTC: {observed_at}; market end date: {end_date}; "
+            f"question semantics: {semantics}"
         )
 
     return header + "\n".join(lines) + "\n"
