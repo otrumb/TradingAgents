@@ -112,4 +112,10 @@ def test_older_date_sidecar_yields_to_newer_journal_snapshot(tmp_path: Path) -> 
     assert context["delta"]["rating"] == {"previous": "Buy", "current": "Hold"}
     assert context["delta_scope"] == "prior_trade_date"
     assert context["prior_run_created_at"] is None
+    rendered = (destination / "9_measurements/measurements.md").read_text(encoding="utf-8")
+    assert (
+        "- Comparison baseline: journal; analysis date=2026-01-07; no run time recorded"
+    ) in rendered
+    assert "Comparison baseline: saved report" not in rendered
+    assert prior.created_at.isoformat() not in rendered
     assert (tmp_path / "journal.md").read_bytes() == before

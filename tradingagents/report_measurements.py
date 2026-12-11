@@ -188,8 +188,18 @@ def measurement_parts(context: ReportContext | None) -> list:
             f"- Prior run created at: {context.prior_run_created_at.isoformat() if context.prior_run_created_at else 'unavailable'}"
         )
         if context.delta is None:
+            lines.append("- Comparison baseline: unavailable")
             lines.append("- Prior-run delta: unavailable")
         else:
+            baseline = "saved report" if context.prior_run_created_at is not None else "journal"
+            run_time = (
+                f"created at={context.prior_run_created_at.isoformat()} (UTC)"
+                if context.prior_run_created_at is not None
+                else "no run time recorded"
+            )
+            lines.append(
+                f"- Comparison baseline: {baseline}; analysis date={context.delta.previous_date}; {run_time}"
+            )
             for field in (
                 "rating",
                 "spot_action",

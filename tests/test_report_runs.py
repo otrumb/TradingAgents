@@ -34,6 +34,11 @@ def test_same_day_rerun_compares_report_without_journal_samples(tmp_path: Path) 
     rendered = (second / "9_measurements/measurements.md").read_text(encoding="utf-8")
     assert prior.created_at.isoformat() in rendered
     assert context["delta_scope"] in rendered
+    assert (
+        f"- Comparison baseline: saved report; analysis date={prior.trade_date}; "
+        f"created at={prior.created_at.isoformat()} (UTC)"
+    ) in rendered
+    assert "Comparison baseline: journal" not in rendered
     assert context["delta"]["rating"] == {"previous": "Hold", "current": "Buy"}
     assert reports.memory_log.load_entries() == []
     assert context["scores"] == []
@@ -70,6 +75,11 @@ def test_first_run_publishes_utc_metadata_and_unavailable_delta(tmp_path: Path) 
     assert context["delta_scope"] == "unavailable"
     assert context["prior_run_created_at"] is None
     assert context["delta"] is None
+    rendered = (destination / "9_measurements/measurements.md").read_text(encoding="utf-8")
+    assert "- Comparison baseline: unavailable" in rendered
+    assert "Comparison baseline: saved report" not in rendered
+    assert "Comparison baseline: journal" not in rendered
+    assert "analysis date=" not in rendered
 
 
 def test_prior_date_journal_fallback_has_no_run_timestamp(tmp_path: Path) -> None:
@@ -95,6 +105,11 @@ def test_prior_date_journal_fallback_has_no_run_timestamp(tmp_path: Path) -> Non
     assert context["delta_scope"] == "prior_trade_date"
     assert context["prior_run_created_at"] is None
     assert context["delta"]["rating"] == {"previous": "Buy", "current": "Hold"}
+    rendered = (destination / "9_measurements/measurements.md").read_text(encoding="utf-8")
+    assert (
+        "- Comparison baseline: journal; analysis date=2026-01-07; no run time recorded"
+    ) in rendered
+    assert "Comparison baseline: saved report" not in rendered
     assert (tmp_path / "journal.md").read_bytes() == before
 
 
