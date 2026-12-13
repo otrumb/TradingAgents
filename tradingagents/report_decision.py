@@ -122,6 +122,11 @@ def decision_summary(
         futures = FuturesSummaryFacts(watch, outlook)
         cadence = futures.observation_cadence
         lines.append(f"- Observation cadence: {cadence}; not directional eligibility")
+        if futures.watch_setup_review_point != "unavailable":
+            lines.append(
+                f"- Rule-based Watch setup review: {futures.watch_setup_review_point}; "
+                "independent of AI scenario review"
+            )
         lines.append(
             f"- Futures Watch: {watch.action}; 1d bias {watch.bias}, "
             f"4h setup {watch.setup}, 1h trigger {watch.trigger}"
@@ -271,6 +276,12 @@ def _vietnamese_summary(
         lines.append(f"- Diễn giải AI: chưa có diễn giải AI ({futures.outlook.unavailable_reason})")
     lines.extend(_conditions("Bằng chứng ngược chiều", futures.counter_conditions, "vi"))
     lines.append(f"- Nhịp quan sát: {vietnamese_review_point(futures.observation_cadence)}")
+    if futures.watch_setup_review_point != "unavailable":
+        lines.append(
+            "- Lần xem xét thiết lập Watch theo quy tắc: "
+            f"{vietnamese_review_point(futures.watch_setup_review_point)}; "
+            "độc lập với lần xem xét kịch bản AI."
+        )
     lines.append(f"- Lần xem xét kịch bản: {vietnamese_review_point(futures.review_point)}")
     return "\n".join(lines)
 

@@ -65,6 +65,9 @@ def test_watch_data_status_uses_status_precedence_not_wait_reasons(
     watch = WatchDecision.model_validate(raw)
 
     assert FuturesSummaryFacts(watch, None).watch_data_status == expected
+    assert FuturesSummaryFacts(watch, None).watch_setup_review_point == (
+        "next_4h_close" if expected == "sufficient" else "unavailable"
+    )
 
 
 def test_absent_watch_has_unavailable_data_status() -> None:

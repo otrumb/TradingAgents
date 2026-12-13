@@ -57,6 +57,19 @@ class FuturesSummaryFacts:
         )
 
     @property
+    def watch_setup_review_point(self) -> ReviewPoint:
+        """Review missing rule-based setup independently of AI scenario availability."""
+        return (
+            "next_4h_close"
+            if self.watch is not None
+            and self.watch.cutoff is not None
+            and self.watch.action == "wait"
+            and self.watch.reasons == ("missing_setup",)
+            and self.watch_data_status == "sufficient"
+            else "unavailable"
+        )
+
+    @property
     def review_point(self) -> ReviewPoint:
         return self.outlook.review_point if self.outlook is not None else "unavailable"
 
