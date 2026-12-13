@@ -233,7 +233,14 @@ def _vietnamese_summary(
     if watch is None:
         lines.append(f"- Futures Watch 1d/4h/1h: {missing}")
     else:
-        lines.extend(conflict_explanation(watch, "vi"))
+        opposite_trigger = (
+            watch.action == "wait"
+            and "timeframe_conflict" in watch.reasons
+            and watch.trigger in ("long", "short")
+            and watch.trigger != watch.bias
+        )
+        if not opposite_trigger:
+            lines.extend(conflict_explanation(watch, "vi"))
         lines.extend(
             [
                 f"- Futures Watch: {watch.action}; 1d {watch.bias}; 4h {watch.setup}; 1h {watch.trigger}",
@@ -243,31 +250,55 @@ def _vietnamese_summary(
         )
         if "missing_setup" in watch.reasons:
             lines.append("- Thiết lập còn thiếu: chưa đạt thiết lập 4h bắt buộc (missing_setup).")
-        for condition in watch.conditions:
-            boundary = "high" if watch.bias == "long" else "low"
-            relation = "above" if watch.bias == "long" else "below"
-            if (
-                condition.interval == "1h"
-                and condition.name == f"{watch.bias}:close_{relation}_prior_20_{boundary}"
-            ):
-                level = "đỉnh" if watch.bias == "long" else "đáy"
-                required = {
-                    ">": "trên",
-                    "<": "dưới",
-                    ">=": "trên hoặc bằng",
-                    "<=": "dưới hoặc bằng",
-                }[condition.comparison]
-                observed_relation = _vietnamese_relation(
-                    Decimal(condition.observed), Decimal(condition.threshold)
+        trigger_condition = next(
+            (
+                condition
+                for condition in watch.conditions
+                if condition.interval == "1h" and condition.name.startswith(f"{watch.trigger}:")
+            ),
+            None,
+        )
+        boundary = "high" if watch.bias == "long" else "low"
+        relation = "above" if watch.bias == "long" else "below"
+        condition = (
+            trigger_condition
+            if opposite_trigger
+            else next(
+                (
+                    item
+                    for item in watch.conditions
+                    if item.interval == "1h"
+                    and item.name == f"{watch.bias}:close_{relation}_prior_20_{boundary}"
+                ),
+                None,
+            )
+        )
+        if condition is not None:
+            direction = watch.trigger if opposite_trigger else watch.bias
+            level = "đỉnh" if direction == "long" else "đáy"
+            required = {
+                ">": "trên",
+                "<": "dưới",
+                ">=": "trên hoặc bằng",
+                "<=": "dưới hoặc bằng",
+            }[condition.comparison]
+            observed_relation = _vietnamese_relation(
+                Decimal(condition.observed), Decimal(condition.threshold)
+            )
+            lines.append(
+                f"- Quan sát 1h: {watch.asset} {'đã phá' if condition.met else 'chưa phá'} {level} 20 nến trước; "
+                f"giá đóng cửa {condition.observed} {observed_relation} ngưỡng {direction} "
+                f"{condition.threshold}; cần đóng {required} ngưỡng; "
+                f"điều kiện {direction} 1h {'đã đạt' if condition.met else 'chưa đạt'}."
+            )
+            if opposite_trigger:
+                lines[-1] += (
+                    f" Thiết lập 4h {watch.setup} "
+                    f"({'đạt' if watch.setup != 'neutral' else 'trung tính'}); "
+                    f"Futures Watch vẫn WAIT vì {', '.join(watch.reasons)}."
                 )
-                lines.append(
-                    f"- Quan sát 1h: {watch.asset} {'đã phá' if condition.met else 'chưa phá'} {level} 20 nến trước; "
-                    f"giá đóng cửa {condition.observed} {observed_relation} ngưỡng {watch.bias} "
-                    f"{condition.threshold}; cần đóng {required} ngưỡng; "
-                    f"điều kiện {watch.bias} 1h {'đã đạt' if condition.met else 'chưa đạt'}."
-                )
-                if watch.action == "wait" and "missing_setup" in watch.reasons:
-                    lines[-1] += " Futures Watch vẫn WAIT vì thiết lập 4h chưa đạt."
+            elif watch.action == "wait" and "missing_setup" in watch.reasons:
+                lines[-1] += " Futures Watch vẫn WAIT vì thiết lập 4h chưa đạt."
     status = futures.watch_data_status
     from tradingagents.report_futures_outlook import vietnamese_watch_data_status
 

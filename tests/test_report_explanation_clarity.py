@@ -178,3 +178,100 @@ def test_vietnamese_watch_trigger_describes_observed_relation(
     from tradingagents.report_decision import _vietnamese_relation
 
     assert _vietnamese_relation(Decimal(observed), Decimal(threshold)) == relation
+
+
+@pytest.mark.parametrize(
+    ("bias_direction", "trigger_direction", "four_direction", "expected_relation"),
+    [(-1, 1, 0, "trên"), (1, -1, 0, "dưới")],
+)
+def test_vietnamese_conflicting_trigger_reports_actual_threshold_and_four_hour_state(
+    tmp_path: Path,
+    bias_direction: int,
+    trigger_direction: int,
+    four_direction: int,
+    expected_relation: str,
+) -> None:
+    daily = snapshot(direction=bias_direction, wait=False)
+    four = snapshot(direction=four_direction, wait=False)
+    hour = snapshot(direction=trigger_direction, wait=False)
+    if trigger_direction < 0:
+        candles = list(hour.series[2].candles)
+        candles[-1] = candles[-1].model_copy(
+            update={
+                "open": Decimal("100"),
+                "high": Decimal("101"),
+                "low": Decimal("99"),
+                "close": Decimal("100"),
+            }
+        )
+        hour = hour.model_copy(
+            update={
+                "series": (
+                    hour.series[0],
+                    hour.series[1],
+                    hour.series[2].model_copy(update={"candles": tuple(candles)}),
+                )
+            }
+        )
+    else:
+        candles = list(hour.series[2].candles)
+        candles[-1] = candles[-1].model_copy(
+            update={
+                "open": Decimal("500"),
+                "high": Decimal("501"),
+                "low": Decimal("499"),
+                "close": Decimal("500"),
+            }
+        )
+        hour = hour.model_copy(
+            update={
+                "series": (
+                    hour.series[0],
+                    hour.series[1],
+                    hour.series[2].model_copy(update={"candles": tuple(candles)}),
+                )
+            }
+        )
+    source = daily.model_copy(update={"series": (daily.series[0], four.series[1], hour.series[2])})
+    watch = evaluate_watch(source)
+    assert (watch.bias, watch.setup, watch.trigger, watch.reasons) == (
+        "short" if bias_direction < 0 else "long",
+        "neutral",
+        "long" if trigger_direction > 0 else "short",
+        ("timeframe_conflict",),
+    )
+    condition = next(
+        item
+        for item in watch.conditions
+        if item.interval == "1h"
+        and item.name
+        == (
+            "long:close_above_prior_20_high"
+            if watch.trigger == "long"
+            else "short:close_below_prior_20_low"
+        )
+    )
+    state = {
+        "asset_type": "crypto",
+        "company_of_interest": "BTC-USD",
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+        "crypto_futures_watch_data": watch.model_dump_json(),
+    }
+
+    write_report_tree(
+        state,
+        "BTC-USD",
+        tmp_path,
+        html=False,
+        settings={"output_language": "Vietnamese"},
+    )
+
+    text = (tmp_path / "0_summary/decision.md").read_text(encoding="utf-8")
+    observation = next(line for line in text.splitlines() if line.startswith("- Quan sát 1h:"))
+    assert (
+        f"giá đóng cửa {condition.observed} {expected_relation} ngưỡng "
+        f"{watch.trigger} {condition.threshold}"
+    ) in observation
+    assert f"điều kiện {watch.trigger} 1h đã đạt" in observation
+    assert "Thiết lập 4h neutral (trung tính)" in observation
+    assert "Futures Watch vẫn WAIT vì timeframe_conflict" in observation
