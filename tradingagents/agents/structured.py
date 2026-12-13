@@ -39,7 +39,13 @@ NO_EXTERNAL_TOOLS = (
 )
 
 
-def bind_structured(llm: Any, schema: type[T], agent_name: str) -> Any | None:
+def bind_structured(
+    llm: Any,
+    schema: type[T],
+    agent_name: str,
+    *,
+    on_failure: Callable[[str, Exception], None] | None = None,
+) -> Any | None:
     """Return ``llm.with_structured_output(schema)`` or ``None`` if unsupported.
 
     Logs a warning when the binding fails so the user understands the agent
@@ -48,6 +54,9 @@ def bind_structured(llm: Any, schema: type[T], agent_name: str) -> Any | None:
     try:
         return llm.with_structured_output(schema)
     except (NotImplementedError, AttributeError) as exc:
+        if on_failure is not None:
+            on_failure("binding", exc)
+            return None
         logger.warning(
             "%s: provider does not support with_structured_output (%s); "
             "falling back to free-text generation",
@@ -57,7 +66,13 @@ def bind_structured(llm: Any, schema: type[T], agent_name: str) -> Any | None:
         return None
 
 
-def invoke_structured(structured_llm: Any | None, prompt: Any, agent_name: str) -> T | None:
+def invoke_structured(
+    structured_llm: Any | None,
+    prompt: Any,
+    agent_name: str,
+    *,
+    on_failure: Callable[[str, Exception], None] | None = None,
+) -> T | None:
     """Run the structured call; ``None`` when there is none or it fails.
 
     ``prompt`` is whatever the underlying LLM accepts (a string for chat
@@ -66,15 +81,20 @@ def invoke_structured(structured_llm: Any | None, prompt: Any, agent_name: str) 
     """
     if structured_llm is None:
         return None
+    stage = "invocation"
     try:
         result = structured_llm.invoke(prompt)
         if result is None:
+            stage = "empty_result"
             # A thinking model can answer in plain text instead of calling
             # the tool, leaving the parser with nothing to return. Treat it
             # as a structured miss and fall back, with a clear reason.
             raise ValueError("structured output returned no parsed result")
         return result
     except Exception as exc:
+        if on_failure is not None:
+            on_failure(stage, exc)
+            return None
         logger.warning(
             "%s: structured-output invocation failed (%s)",
             agent_name,
