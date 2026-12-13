@@ -19,6 +19,7 @@ from tradingagents.relative_run import (
     relative_evidence,
 )
 from tradingagents.report_language import ReportLanguage
+from tradingagents.report_summary_context import conflict_explanation
 from tradingagents.report_summary_facts import FuturesSummaryFacts, RelativeSummaryFacts
 from tradingagents.spot_decision import SpotAction, SpotAllocation, SpotDecision, derive_spot_action
 
@@ -117,6 +118,10 @@ def decision_summary(
     )
     lines.extend(_underweight_explanation(action, language))
     if watch is not None:
+        lines.extend(conflict_explanation(watch, language))
+        futures = FuturesSummaryFacts(watch, outlook)
+        cadence = futures.observation_cadence
+        lines.append(f"- Observation cadence: {cadence}; not directional eligibility")
         lines.append(
             f"- Futures Watch: {watch.action}; 1d bias {watch.bias}, "
             f"4h setup {watch.setup}, 1h trigger {watch.trigger}"
@@ -223,6 +228,7 @@ def _vietnamese_summary(
     if watch is None:
         lines.append(f"- Futures Watch 1d/4h/1h: {missing}")
     else:
+        lines.extend(conflict_explanation(watch, "vi"))
         lines.extend(
             [
                 f"- Futures Watch: {watch.action}; 1d {watch.bias}; 4h {watch.setup}; 1h {watch.trigger}",

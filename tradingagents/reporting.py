@@ -133,9 +133,9 @@ def _section_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, st
 
 
 def _report_parts(
-    final_state: dict, language: ReportLanguage = "en"
+    final_state: dict, language: ReportLanguage = "en", *, context: ReportContext | None = None
 ) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
-    parts = structured_parts(final_state, language)
+    parts = structured_parts(final_state, language, context=context)
     if final_state.get("asset_type") != "crypto":
         parts.extend(_section_parts(final_state))
     return parts
@@ -163,7 +163,7 @@ def write_report_tree(
     language = resolve_report_language(
         final_state.get("asset_type"), (settings or {}).get("output_language")
     )
-    parts = _report_parts(final_state, language)
+    parts = _report_parts(final_state, language, context=report_context)
     if final_state.get("asset_type") == "crypto":
         parts.extend(measurement_parts(report_context))
     artifacts = parts + (

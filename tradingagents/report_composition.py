@@ -12,6 +12,8 @@ from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.report_decision import decision_summary
 from tradingagents.report_futures_outlook import render_outlook, validated_outlook
 from tradingagents.report_language import ReportLanguage, label, localized_labels
+from tradingagents.report_measurements import ReportContext
+from tradingagents.report_summary_context import baseline_summary
 
 ReportParts = list[tuple[str, str, list[tuple[str, str, str]]]]
 
@@ -23,7 +25,9 @@ REVIEW_LABEL = (
 )
 
 
-def structured_parts(state: dict, language: ReportLanguage = "en") -> ReportParts:
+def structured_parts(
+    state: dict, language: ReportLanguage = "en", *, context: ReportContext | None = None
+) -> ReportParts:
     """Watch details and relative baseline already belong to Decision Summary.
 
     Context/derivatives renderers expose arbitrary strings and unbounded
@@ -32,6 +36,8 @@ def structured_parts(state: dict, language: ReportLanguage = "en") -> ReportPart
     parts: ReportParts = []
     outlook = validated_outlook(state)
     summary = decision_summary(state, language, outlook=outlook)
+    if summary and state.get("asset_type") == "crypto":
+        summary = baseline_summary(context, language) + "\n" + summary
     if summary:
         parts.append(
             (

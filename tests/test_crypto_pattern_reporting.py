@@ -178,14 +178,17 @@ def test_latest_only_compact_section_and_unchanged_decision(evidence, tmp_path):
     state["spot_allocation_data"] = calculate_spot_allocation(
         PortfolioContext(), "BTC-USD"
     ).model_dump_json()
-    baseline = decision_summary(
-        {k: v for k, v in state.items() if not k.startswith("crypto_pattern")}
-    )
+    baseline_state = {k: v for k, v in state.items() if not k.startswith("crypto_pattern")}
+    baseline = decision_summary(baseline_state)
+    baseline_dir = tmp_path / "baseline"
+    write_report_tree(baseline_state, "BTC-USD", baseline_dir)
 
     path = write_report_tree(state, "BTC-USD", tmp_path)
     section = (tmp_path / "6_patterns/patterns.md").read_text()
     assert decision_summary(state) == baseline
-    assert (tmp_path / "0_summary/decision.md").read_text() == baseline
+    assert (tmp_path / "0_summary/decision.md").read_text() == (
+        baseline_dir / "0_summary/decision.md"
+    ).read_text()
     assert section.count("- Pattern ") == 1
     assert (
         "136 total; 61 TA-Lib candlestick patterns scannable; 75 chart patterns taxonomy-only"
