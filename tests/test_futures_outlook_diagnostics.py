@@ -1,0 +1,122 @@
+import logging
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from tests.test_futures_outlook import payload, snapshot
+from tradingagents.agents.futures_outlook import create_futures_outlook, generate_futures_outlook
+from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
+
+SECRET = "prompt raw-output api-key credential exception-secret"
+
+
+@pytest.mark.parametrize(
+    ("stage", "exception", "reason", "calls"),
+    [
+        ("binding", RuntimeError(SECRET), "generation_failed", 0),
+        ("binding", NotImplementedError(SECRET), "unsupported_provider", 0),
+        ("binding", AttributeError(SECRET), "unsupported_provider", 0),
+        ("invocation", RuntimeError(SECRET), "generation_failed", 2),
+        ("empty_result", None, "generation_failed", 2),
+        ("validation", None, "validation_failed", 1),
+        ("semantic_validation", None, "semantic_mismatch", 1),
+        ("input_validation", None, "semantic_mismatch", 0),
+    ],
+)
+def test_failure_logs_stage_without_sensitive_text(stage, exception, reason, calls, caplog):
+    source = snapshot()
+    decision = evaluate_watch(source)
+    before = decision.model_dump_json()
+    response = payload(source)
+    response["rationale"] = SECRET
+    if stage == "semantic_validation":
+        response["strengthening"][0]["threshold"] = "999"
+    if stage == "input_validation":
+        source = snapshot(1, wait=False)
+    model = Mock()
+    model.with_structured_output.return_value = model
+    model.invoke.return_value = (
+        None
+        if stage == "empty_result"
+        else {"secret": SECRET}
+        if stage == "validation"
+        else response
+    )
+    if stage == "binding":
+        model.with_structured_output.side_effect = exception
+    if stage == "invocation":
+        model.invoke.side_effect = exception
+
+    with caplog.at_level(logging.WARNING):
+        result = generate_futures_outlook(source, decision, model)
+
+    assert result.unavailable_reason == reason
+    assert decision.model_dump_json() == before
+    assert model.invoke.call_count == calls
+    assert len(caplog.records) == (2 if calls == 2 else 1)
+    for record in caplog.records:
+        assert f"stage={stage}" in record.getMessage()
+        if exception is not None:
+            assert f"exception_class={type(exception).__name__}" in record.getMessage()
+        assert "finish_reason" not in record.getMessage()
+        assert record.exc_info is None
+        assert record.stack_info is None
+    assert SECRET not in caplog.text
+    assert SECRET not in repr([record.__dict__ for record in caplog.records])
+
+
+@pytest.mark.parametrize(
+    ("field", "stage"),
+    [
+        ("crypto_futures_watch_data", "watch_validation"),
+        ("crypto_futures_watch_evidence", "evidence_validation"),
+    ],
+)
+def test_adapter_validation_logs_no_evidence_or_exception_text(field, stage, caplog):
+    source = snapshot()
+    state = {
+        "crypto_futures_watch_data": evaluate_watch(source).model_dump_json(),
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+    }
+    state[field] = SECRET
+    model = Mock()
+
+    with caplog.at_level(logging.WARNING):
+        result = create_futures_outlook(model)(state)
+
+    if field == "crypto_futures_watch_data":
+        assert result is None
+    else:
+        assert result.unavailable_reason == "validation_failed"
+    model.with_structured_output.assert_not_called()
+    assert len(caplog.records) == 1
+    assert f"stage={stage} exception_class=ValidationError" in caplog.text
+    assert SECRET not in repr(caplog.records[0].__dict__)
+
+
+@pytest.mark.parametrize("finish_reason", ["length", "content_filter", SECRET, None, [SECRET]])
+def test_only_available_allowlisted_finish_reason_is_logged(finish_reason, caplog):
+    source = snapshot()
+    exception = RuntimeError(SECRET)
+    exception.completion = SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason=finish_reason, message=SECRET)],
+        usage=SECRET,
+    )
+    model = Mock()
+    model.with_structured_output.return_value = model
+    model.invoke.side_effect = exception
+
+    with caplog.at_level(logging.WARNING):
+        result = generate_futures_outlook(source, evaluate_watch(source), model)
+
+    assert result.unavailable_reason == "generation_failed"
+    assert model.invoke.call_count == 2
+    assert len(caplog.records) == 2
+    for record in caplog.records:
+        assert "exception_class=RuntimeError" in record.getMessage()
+        if isinstance(finish_reason, str) and finish_reason in {"length", "content_filter"}:
+            assert f"finish_reason={finish_reason}" in record.getMessage()
+        else:
+            assert "finish_reason" not in record.getMessage()
+    assert SECRET not in repr([record.__dict__ for record in caplog.records])

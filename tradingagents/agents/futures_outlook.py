@@ -1,5 +1,6 @@
 """Effectful structured-only Futures reference outlook generation boundary."""
 
+import logging
 from collections.abc import Callable
 from typing import Protocol, assert_never
 
@@ -20,6 +21,36 @@ from tradingagents.dataflows.futures_outlook_models import (
     unavailable_outlook,
     validate_outlook,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def log_outlook_failure(stage: str, exc: Exception) -> None:
+    """Log only failure identity and allowlisted metadata already on the exception."""
+    completion = getattr(exc, "completion", None)
+    choices = getattr(completion, "choices", None)
+    reason = None
+    if isinstance(choices, (list, tuple)) and choices:
+        reason = getattr(choices[0], "finish_reason", None)
+    if isinstance(reason, str) and reason in (
+        "stop",
+        "length",
+        "content_filter",
+        "tool_calls",
+        "function_call",
+    ):
+        logger.warning(
+            "Futures Reference Outlook: failure stage=%s exception_class=%s finish_reason=%s",
+            stage,
+            type(exc).__name__,
+            reason,
+        )
+    else:
+        logger.warning(
+            "Futures Reference Outlook: failure stage=%s exception_class=%s",
+            stage,
+            type(exc).__name__,
+        )
 
 
 class StructuredOutlookModel(Protocol):
@@ -42,13 +73,15 @@ def create_futures_outlook(
     def generate(state: AgentState) -> FuturesReferenceOutlook | None:
         try:
             decision = WatchDecision.model_validate_json(state.get("crypto_futures_watch_data", ""))
-        except ValidationError:
+        except ValidationError as exc:
+            log_outlook_failure("watch_validation", exc)
             return None
         try:
             snapshot = WatchSnapshot.model_validate_json(
                 state.get("crypto_futures_watch_evidence", "")
             )
-        except ValidationError:
+        except ValidationError as exc:
+            log_outlook_failure("evidence_validation", exc)
             return unavailable_outlook(decision, "validation_failed")
         return generate_futures_outlook(snapshot, decision, llm)
 
@@ -77,18 +110,29 @@ def generate_futures_outlook(
     """One structured attempt; unavailable is terminal, with no free-text retry."""
     try:
         evidence = prepare_outlook_input(snapshot, decision)
-    except ContextContractError:
+    except ContextContractError as exc:
+        log_outlook_failure("input_validation", exc)
         return unavailable_outlook(decision, "semantic_mismatch")
     try:
-        structured = bind_structured(llm, FuturesReferenceOutlook, "Futures Reference Outlook")
-    except (ValueError, RuntimeError, OSError):
+        structured = bind_structured(
+            llm,
+            FuturesReferenceOutlook,
+            "Futures Reference Outlook",
+            on_failure=log_outlook_failure,
+        )
+    except (ValueError, RuntimeError, OSError) as exc:
+        log_outlook_failure("binding", exc)
         return unavailable_outlook(decision, "generation_failed")
     if structured is None:
         return unavailable_outlook(decision, "unsupported_provider")
     prompt = outlook_prompt(evidence)
-    result = invoke_structured(structured, prompt, "Futures Reference Outlook")
+    result = invoke_structured(
+        structured, prompt, "Futures Reference Outlook", on_failure=log_outlook_failure
+    )
     if result is None:
-        result = invoke_structured(structured, prompt, "Futures Reference Outlook")
+        result = invoke_structured(
+            structured, prompt, "Futures Reference Outlook", on_failure=log_outlook_failure
+        )
     if result is None:
         return unavailable_outlook(decision, "generation_failed")
     match result:
@@ -100,10 +144,12 @@ def generate_futures_outlook(
             assert_never(unreachable)
     try:
         outlook = FuturesReferenceOutlook.model_validate(payload)
-    except ValidationError:
+    except ValidationError as exc:
+        log_outlook_failure("validation", exc)
         return unavailable_outlook(decision, "validation_failed")
     try:
         validate_outlook(outlook, evidence)
-    except ContextContractError:
+    except ContextContractError as exc:
+        log_outlook_failure("semantic_validation", exc)
         return unavailable_outlook(decision, "semantic_mismatch")
     return outlook
