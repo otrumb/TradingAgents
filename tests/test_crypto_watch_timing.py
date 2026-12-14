@@ -137,8 +137,8 @@ def test_crossing_hour_keeps_initial_cutoff_and_replays_without_future_leakage(w
     assert evaluate_watch_history(altered, (observed,))[0].decision == decision
 
 
-@pytest.mark.parametrize("offset,kept", [(0, 23), (1, 24)])
-def test_replay_strict_close_boundary(watch_wire, offset, kept):
+@pytest.mark.parametrize("offset", [0, 1])
+def test_replay_strict_close_boundary(watch_wire, offset):
     archive = collect_watch(WatchRequest(asset="BTC", as_of=CUTOFF, timeout_seconds=7))
     cutoff = CUTOFF - MS + offset * MS
     stamp = cutoff + timedelta(seconds=9)
@@ -149,7 +149,9 @@ def test_replay_strict_close_boundary(watch_wire, offset, kept):
     (result,) = evaluate_watch_history(archive, (stamp,))
     assert result.decision.cutoff == cutoff
     assert result.decision.observable_at == stamp
-    assert result.decision.latest_close_times[2] == archive.series[2].candles[kept - 1].close_time
+    assert result.decision.latest_close_times == tuple(
+        series.candles[-2 + offset].close_time for series in archive.series
+    )
 
 
 @pytest.mark.parametrize("waiting", [False, True])

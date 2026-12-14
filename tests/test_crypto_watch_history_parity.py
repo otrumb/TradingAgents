@@ -1,16 +1,19 @@
 import json
 from datetime import timedelta
+from decimal import Decimal
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
 
-from tests.crypto_watch_fixtures import CUTOFF, MS
+from tests.crypto_watch_fixtures import CUTOFF, MS, watch_wire as watch_wire, wire_rows
 from tradingagents.dataflows.crypto_watch import collect_watch
+from tradingagents.dataflows.crypto_watch_backtest import evaluate_watch_history
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import (
     DURATIONS,
     EPOCH,
+    Interval,
     WatchRequest,
     WatchSnapshot,
 )
@@ -76,3 +79,42 @@ def test_full_decision_matches_legacy_api_window(monkeypatch, asset, historical)
     )
     assert evaluate_watch(shortened).conditions != legacy_decision.conditions
     assert evaluate_watch(saved) == legacy_decision
+
+
+@pytest.mark.parametrize("direction", [1, -1], ids=["long", "short"])
+@pytest.mark.parametrize("interval", ["1d", "4h", "1h"])
+def test_replay_decision_unchanged_with_future_bars(
+    watch_wire, direction: int, interval: Interval
+) -> None:
+    watch_wire["rows"] = {i: wire_rows(i, direction) for i in DURATIONS}
+    snapshot = collect_watch(WatchRequest(asset="BTC", as_of=CUTOFF, timeout_seconds=7))
+    stamp = CUTOFF + timedelta(seconds=9)
+    end = CUTOFF + timedelta(days=2)
+    archive = WatchSnapshot.model_validate(
+        snapshot.model_dump() | {"as_of": end, "cutoff": end, "observable_at": end}
+    )
+    series = []
+    for history in archive.series:
+        candles = history.candles
+        if history.interval == interval:
+            price = Decimal(1 if direction > 0 else 1000)
+            future_bar = candles[-1].model_copy(
+                update={
+                    "open_time": CUTOFF,
+                    "close_time": CUTOFF + DURATIONS[interval] - MS,
+                    "open": price,
+                    "high": price,
+                    "low": price,
+                    "close": price,
+                }
+            )
+            candles += (future_bar,)
+        series.append(history.model_copy(update={"candles": candles}))
+    extended = WatchSnapshot.model_validate(archive.model_dump() | {"series": tuple(series)})
+
+    (baseline,) = evaluate_watch_history(archive, (stamp,))
+    (with_future,) = evaluate_watch_history(extended, (stamp,))
+
+    assert baseline.decision.action == ("consider_long" if direction > 0 else "consider_short")
+    assert baseline.decision.observable_at == stamp
+    assert with_future.decision == baseline.decision
