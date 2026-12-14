@@ -39,7 +39,11 @@ _WARNING: Final = (
     "time, market end date and question semantics are present. "
     "Provider resolution rules are verified only when explicitly supplied. "
     "Unsupported generated percentages remain unverified scenario weights, "
-    "not measured probabilities and not comparable to sourced market odds."
+    "not measured probabilities and not comparable to sourced market odds. "
+    "Touch odds for barriers at different distances cannot by themselves "
+    "establish directional bias or expected return.\n\n"
+    "> **Lưu ý:** Xác suất chạm các ngưỡng giá cách nhau không đều không thể "
+    "tự nó chứng minh thiên hướng tăng/giảm hoặc lợi suất kỳ vọng."
 )
 
 
