@@ -10,7 +10,7 @@ from tradingagents.dataflows.crypto_relative_models import RelativeBaselineSigna
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
-from tradingagents.dataflows.crypto_watch_report import render_watch_details
+from tradingagents.dataflows.crypto_watch_report import render_watch_details, render_watch_timing
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
 from tradingagents.relative_run import (
@@ -118,6 +118,7 @@ def decision_summary(
     )
     lines.extend(_underweight_explanation(action, language))
     if watch is not None:
+        lines.append(render_watch_timing(watch, language))
         lines.extend(conflict_explanation(watch, language))
         futures = FuturesSummaryFacts(watch, outlook)
         cadence = futures.observation_cadence
@@ -160,7 +161,11 @@ def _underweight_explanation(action: SpotDecision | None, language: ReportLangua
     if held is None:
         reasons.append(("held quantity unknown", "chưa biết khối lượng đang giữ"))
     elif held <= 0:
-        reasons.append(("no positive Spot holding to reduce", "không có vị thế Spot dương để giảm"))
+        return [
+            "- Lý do Underweight NO TRADE: không có vị thế Spot dương để giảm."
+            if language == "vi"
+            else "- Underweight NO TRADE reason: no positive Spot holding to reduce."
+        ]
     if exposure is None:
         reasons.append(("current exposure unknown", "chưa biết giá trị vị thế hiện tại"))
     elif exposure <= 0:
@@ -233,6 +238,7 @@ def _vietnamese_summary(
     if watch is None:
         lines.append(f"- Futures Watch 1d/4h/1h: {missing}")
     else:
+        lines.append(render_watch_timing(watch, "vi"))
         opposite_trigger = (
             watch.action == "wait"
             and "timeframe_conflict" in watch.reasons

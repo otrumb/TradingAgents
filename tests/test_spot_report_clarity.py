@@ -142,3 +142,35 @@ def test_underweight_report_ignores_long_addition_blockers(
     if action == "SELL":
         assert "no excess" not in result
         assert "không có phần vượt" not in result
+
+
+@pytest.mark.parametrize("language", ["en", "vi"])
+@pytest.mark.parametrize("exposure", [None, Decimal(0)])
+def test_zero_held_unknown_gap_reports_only_decisive_reason(
+    language: ReportLanguage, exposure: Decimal | None
+) -> None:
+    allocation = SpotAllocation(
+        ticker="BTC-USD",
+        held_quantity=Decimal(0),
+        current_exposure=exposure,
+        unknown_reasons=("missing target_weight",),
+    )
+    state = {
+        "asset_type": "crypto",
+        "company_of_interest": "BTC-USD",
+        "final_rating": "Underweight",
+        "spot_allocation_data": allocation.model_dump_json(),
+        "spot_action_data": derive_spot_action(
+            allocation, PortfolioRating.UNDERWEIGHT
+        ).model_dump_json(),
+    }
+
+    result = decision_summary(state, language)
+
+    reason = next(line for line in result.splitlines() if "Underweight NO TRADE" in line)
+    assert reason == (
+        "- Lý do Underweight NO TRADE: không có vị thế Spot dương để giảm."
+        if language == "vi"
+        else "- Underweight NO TRADE reason: no positive Spot holding to reduce."
+    )
+    assert "target_weight" not in result

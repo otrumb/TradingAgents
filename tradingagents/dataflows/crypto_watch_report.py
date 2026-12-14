@@ -1,6 +1,9 @@
 """Compact watch diagnostics and hypothetical-only scenario reporting."""
 
+from datetime import UTC, datetime
 from decimal import Decimal
+
+from tradingagents.report_language import ReportLanguage, label
 
 from .crypto_watch_models import WatchDecision
 from .crypto_watch_scenario_models import HypotheticalOutcome
@@ -11,13 +14,33 @@ def _number(value: Decimal | None) -> str:
     return format(value, ".6g") if value is not None else "unavailable"
 
 
+def _timestamp(value: datetime | None) -> str:
+    return value.astimezone(UTC).isoformat() + " (UTC)" if value is not None else "unavailable"
+
+
+def render_watch_timing(decision: WatchDecision, language: ReportLanguage = "en") -> str:
+    """Show included evidence times without inferring freshness from report creation."""
+
+    lines = [
+        "- "
+        + label(language, "Watch cutoff", "Mốc chốt dữ liệu Watch")
+        + f": {_timestamp(decision.cutoff)}; "
+        + label(language, "separate from report creation time", "khác thời điểm tạo báo cáo")
+    ]
+    for interval, close_time in zip(("1d", "4h", "1h"), decision.latest_close_times, strict=True):
+        lines.append(
+            "- "
+            + label(language, "Latest included candle close", "Thời điểm đóng nến cuối được dùng")
+            + f" ({interval}): {_timestamp(close_time)}"
+        )
+    return "\n".join(lines)
+
+
 def render_watch_details(decision: WatchDecision) -> str:
-    observable = (
-        decision.observable_at.isoformat() if decision.observable_at is not None else "unavailable"
-    )
+    observable = _timestamp(decision.observable_at)
     lines = [
         "Hypothetical/watch-only; no executable instructions.",
-        f"Evidence cutoff={decision.cutoff}; observable_at={observable}.",
+        f"Evidence cutoff={_timestamp(decision.cutoff)}; observable_at={observable}.",
     ]
     for interval, close, stamp, status in zip(
         ("1d", "4h", "1h"),
@@ -26,7 +49,9 @@ def render_watch_details(decision: WatchDecision) -> str:
         decision.statuses,
         strict=True,
     ):
-        lines.append(f"{interval}: close={_number(close)}; as_of={stamp}; status={status}")
+        lines.append(
+            f"{interval}: close={_number(close)}; as_of={_timestamp(stamp)}; status={status}"
+        )
     for condition in decision.conditions:
         lines.append(
             f"{condition.interval} {condition.name}: {_number(condition.observed)} "
