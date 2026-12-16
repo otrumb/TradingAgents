@@ -19,7 +19,11 @@ from tradingagents.relative_run import (
     relative_evidence,
 )
 from tradingagents.report_language import ReportLanguage
-from tradingagents.report_summary_context import conflict_explanation
+from tradingagents.report_summary_context import (
+    conflict_explanation,
+    flat_sell_explanation,
+    missing_setup_explanation,
+)
 from tradingagents.report_summary_facts import FuturesSummaryFacts, RelativeSummaryFacts
 from tradingagents.spot_decision import SpotAction, SpotAllocation, SpotDecision, derive_spot_action
 
@@ -117,9 +121,11 @@ def decision_summary(
         else "- Spot Action: unavailable"
     )
     lines.extend(_underweight_explanation(action, language))
+    lines.extend(flat_sell_explanation(action, language))
     if watch is not None:
         lines.append(render_watch_timing(watch, language))
         lines.extend(conflict_explanation(watch, language))
+        lines.extend(missing_setup_explanation(watch, language))
         futures = FuturesSummaryFacts(watch, outlook)
         cadence = futures.observation_cadence
         lines.append(f"- Observation cadence: {cadence}; not directional eligibility")
@@ -227,6 +233,7 @@ def _vietnamese_summary(
             ]
         )
         lines.extend(_underweight_explanation(action, "vi"))
+        lines.extend(flat_sell_explanation(action, "vi"))
     lines.extend(
         [
             f"- Bằng chứng ngược chiều: {missing}",
@@ -254,8 +261,7 @@ def _vietnamese_summary(
                 "- Lý do chờ: " + (", ".join(watch.reasons) or "không có"),
             ]
         )
-        if "missing_setup" in watch.reasons:
-            lines.append("- Thiết lập còn thiếu: chưa đạt thiết lập 4h bắt buộc (missing_setup).")
+        lines.extend(missing_setup_explanation(watch, "vi"))
         trigger_condition = next(
             (
                 condition

@@ -2,9 +2,72 @@
 
 from datetime import UTC
 
+from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.dataflows.crypto_watch_models import WatchDecision
 from tradingagents.report_language import ReportLanguage, label
 from tradingagents.report_measurements import ReportContext
+from tradingagents.spot_decision import SpotAction, SpotDecision
+
+
+def flat_sell_explanation(action: SpotDecision | None, language: ReportLanguage) -> list[str]:
+    """Explain only a known flat Sell; unavailable holdings remain unknown."""
+    if (
+        action is None
+        or action.market_bias != PortfolioRating.SELL
+        or action.action != SpotAction.NO_TRADE
+        or action.allocation.held_quantity != 0
+    ):
+        return []
+    return [
+        label(
+            language,
+            "- Sell NO TRADE reason: Spot holding is zero; nothing to sell.",
+            "- Lý do Sell NO TRADE: vị thế Spot bằng 0; không có gì để bán.",
+        )
+    ]
+
+
+def missing_setup_explanation(watch: WatchDecision, language: ReportLanguage) -> list[str]:
+    """Summarize failed typed 4h tests on the daily bias side, independent of AI."""
+    if "missing_setup" not in watch.reasons:
+        return []
+    descriptions = {
+        "close_above_ema20": ("close above EMA20", "giá đóng cửa trên EMA20"),
+        "close_below_ema20": ("close below EMA20", "giá đóng cửa dưới EMA20"),
+        "close_above_previous_high": (
+            "close above previous candle high",
+            "giá đóng cửa trên đỉnh nến trước",
+        ),
+        "close_below_previous_low": (
+            "close below previous candle low",
+            "giá đóng cửa dưới đáy nến trước",
+        ),
+        "min_pullback_low_minus_own_ema20": (
+            "at least one of the previous three 4h candles has low <= its own EMA20",
+            "ít nhất một trong 3 nến 4h trước có đáy <= EMA20 của chính nến đó",
+        ),
+        "max_pullback_high_minus_own_ema20": (
+            "at least one of the previous three 4h candles has high >= its own EMA20",
+            "ít nhất một trong 3 nến 4h trước có đỉnh >= EMA20 của chính nến đó",
+        ),
+    }
+    failed = []
+    for condition in watch.conditions:
+        if (
+            condition.interval == "4h"
+            and condition.name.startswith(f"{watch.bias}:")
+            and not condition.met
+        ):
+            en, vi = descriptions[condition.name.split(":", 1)[1]]
+            failed.append(
+                f"{label(language, en, vi)} [{condition.name}]: "
+                f"{label(language, 'observed', 'quan sát')}={condition.observed}; "
+                f"{label(language, 'required threshold', 'ngưỡng yêu cầu')} "
+                f"{condition.comparison} {condition.threshold}; "
+                + label(language, "failed", "chưa đạt")
+            )
+    heading = label(language, "Missing setup", "Thiết lập còn thiếu")
+    return [f"- {heading}: 4h {watch.bias} (missing_setup); " + "; ".join(failed) + "."]
 
 
 def conflict_explanation(watch: WatchDecision, language: ReportLanguage) -> list[str]:
