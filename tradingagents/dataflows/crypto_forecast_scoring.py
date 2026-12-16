@@ -1,7 +1,9 @@
 """Pure Decimal scoring; no collection, execution, journal, or report effects."""
 
+from bisect import bisect_left
 from datetime import datetime
 from decimal import Context, Decimal, localcontext
+from operator import attrgetter
 from typing import assert_never
 
 from .crypto_forecast_models import (
@@ -60,10 +62,11 @@ def assess_entry(
         return EntryAssessment(status="wait")
     if as_of < plan.observable_at:
         raise ContextContractError(field="forecast evaluation order")
-    candle = next(
-        (c for c in future.candles if c.open_time == start and c.close_time < as_of), None
-    )
-    if candle is None:
+    index = bisect_left(future.candles, start, key=attrgetter("open_time"))
+    if index == len(future.candles):
+        return EntryAssessment(status="missing_entry", expected_open=start)
+    candle = future.candles[index]
+    if candle.open_time != start or candle.close_time >= as_of:
         return EntryAssessment(status="missing_entry", expected_open=start)
     entry_price = candle.open
     match forecast.direction:
@@ -98,9 +101,10 @@ def score_forecast(
         and start is not None
         and entry_price is not None
     ):
-        bars = tuple(c for c in future.candles if c.open_time >= start and c.close_time < as_of)
-        for index, candle in enumerate(bars[: plan.expiry_closed_1h_bars]):
-            if candle.open_time != start + index * DURATIONS["1h"]:
+        first = bisect_left(future.candles, start, key=attrgetter("open_time"))
+        bars = future.candles[first : first + plan.expiry_closed_1h_bars]
+        for index, candle in enumerate(bars):
+            if candle.close_time >= as_of or candle.open_time != start + index * DURATIONS["1h"]:
                 break
             count = index + 1
             match forecast.direction:

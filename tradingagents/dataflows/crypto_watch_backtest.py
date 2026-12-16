@@ -1,7 +1,10 @@
 """Isolated historical hypothetical evaluator; no collection, persistence, or live outcomes."""
 
+from bisect import bisect_left
+from collections.abc import Iterator
 from datetime import datetime, timedelta
 from decimal import Context, Decimal, localcontext
+from operator import attrgetter
 from typing import Final, assert_never
 
 from .crypto_models import ContextContractError, FrozenModel
@@ -10,6 +13,7 @@ from .crypto_watch_models import (
     DURATIONS,
     EPOCH,
     HISTORICAL_OBSERVATION_LATENCY,
+    WATCH_DECISION_HISTORY_LIMIT,
     WATCH_SAFETY_LAG,
     WatchDecision,
     WatchSeries,
@@ -41,7 +45,9 @@ def evaluate_hypothetical(
     duration = DURATIONS["1h"]
     offset = plan.observable_at - EPOCH
     first_open = EPOCH + ((offset + duration - timedelta(microseconds=1)) // duration) * duration
-    bars = tuple(c for c in future.candles if c.open_time >= first_open and c.close_time < as_of)
+    start = bisect_left(future.candles, first_open, key=attrgetter("open_time"))
+    end = bisect_left(future.candles, as_of, lo=start, key=attrgetter("close_time"))
+    bars = future.candles[start : min(end, start + 168)]
     if not bars or bars[0].open_time != first_open:
         return HypotheticalOutcome(
             status="pending_entry",
@@ -49,7 +55,7 @@ def evaluate_hypothetical(
             evaluated_as_of=as_of,
         )
     entry = bars[0]
-    for index, candle in enumerate(bars[:168]):
+    for index, candle in enumerate(bars):
         if candle.open_time != first_open + index * duration:
             return HypotheticalOutcome(
                 status="pending_outcome",
@@ -112,6 +118,30 @@ def evaluate_watch_history(
     costs: WatchCosts = DEFAULT_COSTS,
 ) -> tuple[HistoricalWatchResult, ...]:
     """Replay observable decision stamps with lagged evidence; future bars only price outcomes."""
+    results = []
+    for prefix in _watch_prefixes(archive, decision_times):
+        decision = _with_costs(evaluate_watch(prefix), costs)
+        outcome = None
+        if decision.hypothetical is not None:
+            assert archive.cutoff is not None
+            outcome = evaluate_hypothetical(
+                decision.hypothetical, archive.series[2], archive.cutoff
+            )
+        results.append(HistoricalWatchResult(decision=decision, hypothetical_outcome=outcome))
+    return tuple(results)
+
+
+def _with_costs(decision: WatchDecision, costs: WatchCosts) -> WatchDecision:
+    if decision.hypothetical is None:
+        return decision
+    plan = HypotheticalPlan.model_validate({**decision.hypothetical.model_dump(), "costs": costs})
+    return WatchDecision.model_validate({**decision.model_dump(), "hypothetical": plan})
+
+
+def _watch_prefixes(
+    archive: WatchSnapshot, decision_times: tuple[datetime, ...]
+) -> Iterator[WatchSnapshot]:
+    """Build bounded, strictly finalized windows; archive contains sorted interval histories."""
     if archive.as_of is None or archive.cutoff is None:
         raise ContextContractError(field="historical watch archive required")
     if any(stamp.tzinfo is None or stamp.utcoffset() is None for stamp in decision_times):
@@ -120,34 +150,26 @@ def evaluate_watch_history(
         raise ContextContractError(
             field="historical decision timestamps must be strictly increasing"
         )
-    results = []
     for stamp in decision_times:
-        if stamp.tzinfo is None or stamp.utcoffset() is None or stamp > archive.cutoff:
+        if stamp > archive.cutoff:
             raise ContextContractError(field="historical decision timestamp")
         cutoff = stamp - HISTORICAL_OBSERVATION_LATENCY - WATCH_SAFETY_LAG
-        prefix = WatchSnapshot(
+        series = []
+        for history in archive.series:
+            end = bisect_left(history.candles, cutoff, key=attrgetter("close_time"))
+            series.append(
+                WatchSeries(
+                    interval=history.interval,
+                    failure=history.failure,
+                    candles=history.candles[max(0, end - WATCH_DECISION_HISTORY_LIMIT) : end],
+                )
+            )
+        yield WatchSnapshot(
             asset=archive.asset,
             symbol=archive.symbol,
             as_of=cutoff,
             cutoff=cutoff,
             observable_at=stamp,
             server_time=None,
-            series=tuple(
-                WatchSeries(
-                    interval=s.interval,
-                    failure=s.failure,
-                    candles=tuple(c for c in s.candles if c.close_time < cutoff)[-100:],
-                )
-                for s in archive.series
-            ),
+            series=tuple(series),
         )
-        decision = evaluate_watch(prefix)
-        outcome = None
-        if decision.hypothetical is not None:
-            plan = HypotheticalPlan.model_validate(
-                {**decision.hypothetical.model_dump(), "costs": costs}
-            )
-            decision = WatchDecision.model_validate({**decision.model_dump(), "hypothetical": plan})
-            outcome = evaluate_hypothetical(plan, archive.series[2], archive.cutoff)
-        results.append(HistoricalWatchResult(decision=decision, hypothetical_outcome=outcome))
-    return tuple(results)
