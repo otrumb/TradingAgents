@@ -1,9 +1,13 @@
 """Exact Decimal thresholds for both directions, using closed evidence only."""
 
 from decimal import Context, Decimal, localcontext
-from typing import Literal
+from typing import Final, Literal
 
 from .crypto_watch_models import Interval, WatchCondition, WatchSnapshot
+
+_LONG_PULLBACK: Final = "long:min_pullback_low_minus_own_ema20"
+_SHORT_PULLBACK: Final = "short:max_pullback_high_minus_own_ema20"
+PULLBACK_CONDITIONS: Final = frozenset({_LONG_PULLBACK, _SHORT_PULLBACK})
 
 
 def ema(closes: tuple[Decimal, ...], period: int) -> tuple[Decimal, ...]:
@@ -37,7 +41,7 @@ def _conditions(snapshot: WatchSnapshot) -> tuple[WatchCondition, ...]:
         ("4h", "long:close_above_previous_high", four[-1].close, four[-2].high, ">"),
         (
             "4h",
-            "long:min_pullback_low_minus_own_ema20",
+            _LONG_PULLBACK,
             min(c.low - e for c, e in prior),
             Decimal(0),
             "<=",
@@ -46,7 +50,7 @@ def _conditions(snapshot: WatchSnapshot) -> tuple[WatchCondition, ...]:
         ("4h", "short:close_below_previous_low", four[-1].close, four[-2].low, "<"),
         (
             "4h",
-            "short:max_pullback_high_minus_own_ema20",
+            _SHORT_PULLBACK,
             max(c.high - e for c, e in prior),
             Decimal(0),
             ">=",

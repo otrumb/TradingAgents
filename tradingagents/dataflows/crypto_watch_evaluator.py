@@ -6,7 +6,7 @@ from typing import Literal, TypedDict, assert_never
 
 from .crypto_models import Asset, ContextContractError
 from .crypto_spot_models import SpotSymbol
-from .crypto_watch_diagnostics import diagnose_watch
+from .crypto_watch_diagnostics import PULLBACK_CONDITIONS, diagnose_watch
 from .crypto_watch_models import (
     DURATIONS,
     FRESHNESS,
@@ -42,6 +42,10 @@ class _Signals(TypedDict):
 
 def evaluate_watch(snapshot: WatchSnapshot) -> WatchDecision:
     """Resolve quality, bias, conflict, setup, then trigger; emit one wait reason."""
+    return _evaluate_watch(snapshot, require_pullback=True)
+
+
+def _evaluate_watch(snapshot: WatchSnapshot, *, require_pullback: bool) -> WatchDecision:
     decision_snapshot = snapshot.model_copy(
         update={
             "series": tuple(
@@ -96,16 +100,14 @@ def evaluate_watch(snapshot: WatchSnapshot) -> WatchDecision:
     evidence["conditions"] = diagnose_watch(decision_snapshot)
     directions: list[Direction] = []
     for interval in ("1d", "4h", "1h"):
-        long = all(
-            c.met
+        active = tuple(
+            c
             for c in evidence["conditions"]
-            if c.interval == interval and c.name.startswith("long:")
+            if c.interval == interval
+            and (require_pullback or interval != "4h" or c.name not in PULLBACK_CONDITIONS)
         )
-        short = all(
-            c.met
-            for c in evidence["conditions"]
-            if c.interval == interval and c.name.startswith("short:")
-        )
+        long = all(c.met for c in active if c.name.startswith("long:"))
+        short = all(c.met for c in active if c.name.startswith("short:"))
         directions.append("long" if long else "short" if short else "neutral")
     bias, setup, trigger = directions
     signals: _Signals = {"bias": bias, "setup": setup, "trigger": trigger}
