@@ -95,7 +95,12 @@ def create_crypto_analyst(llm: BaseChatModel) -> Callable[[AgentState], CryptoRe
                     SystemMessage(
                         "You are a read-only crypto analyst. Analyze only supplied public "
                         "snapshots: positioning, derivatives, network activity, venue coverage, "
-                        "timestamps, freshness and unknowns. Missing data is unavailable, not zero. "
+                        "timestamps, freshness and unknowns. Missing data is not zero. "
+                        "Preserve typed quality: missing means null or empty successful evidence; "
+                        "unavailable means explicit failure; unknown means freshness unproven, "
+                        "including measured values without timestamps. Future timestamps are not fresh. "
+                        "Spot not_eligible describes candle finality, not provider publication. "
+                        "Historical intraday not_fetched is intentional, not missing. "
                         "Snapshots describe current context. Derivatives features summarize observed "
                         "Binance USD-M history ending at retrieval, not historical report-date reconstruction. "
                         "Funding mean uses arithmetic event rates; trend subtracts previous 7 UTC days "

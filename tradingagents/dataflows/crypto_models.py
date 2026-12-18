@@ -29,7 +29,9 @@ class Metric(FrozenModel):
     resolution: str
     coverage: str
 
-    def freshness(self, fetched_at: AwareDatetime, max_age: timedelta) -> str:
+    def freshness(
+        self, fetched_at: AwareDatetime, max_age: timedelta
+    ) -> Literal["unknown", "future", "fresh", "stale"]:
         """Future timestamps and absent observations cannot count as fresh."""
         if self.observed_at is None or self.value is None:
             return "unknown"
@@ -42,6 +44,25 @@ class Metric(FrozenModel):
 class SourceFailure(FrozenModel):
     kind: Literal["http", "transport", "parse", "unavailable"]
     detail: str
+
+
+class MetricSummary(Metric):
+    quality: Literal["fresh", "stale", "missing", "unknown", "future"]
+
+    @classmethod
+    def from_metric(
+        cls, metric: Metric, *, snapshot: "SourceSnapshot", max_age: timedelta | None
+    ) -> "MetricSummary":
+        """Describe availability separately from timestamp quality using recorded fetch time."""
+        if metric.value is None:
+            quality = "missing"
+        elif metric.observed_at is not None and metric.observed_at > snapshot.fetched_at:
+            quality = "future"
+        elif max_age is None:
+            quality = "unknown"
+        else:
+            quality = metric.freshness(snapshot.fetched_at, max_age)
+        return cls(**metric.model_dump(), quality=quality)
 
 
 class SourceSnapshot(FrozenModel):
@@ -99,10 +120,26 @@ class CryptoContext(FrozenModel):
 
     def summary(self) -> "CryptoContextSummary":
         """Project source evidence without instrument-sized options arrays."""
+        from .crypto_context import endpoints
+
         return CryptoContextSummary(
             asset=self.asset,
             semantics=self.semantics,
-            sources=tuple(SourceSummary.from_snapshot(row) for row in self.snapshots),
+            sources=tuple(
+                SourceSummary.from_snapshot(
+                    row,
+                    max_age=next(
+                        (
+                            spec.max_age
+                            for spec in endpoints(self.asset, row.fetched_at)
+                            if spec.source == row.source
+                            and spec.url.split("?")[0] == row.endpoint.split("?")[0]
+                        ),
+                        None,
+                    ),
+                )
+                for row in self.snapshots
+            ),
             unknowns=self.unknowns,
             derivatives=self.derivatives.summary() if self.derivatives else None,
         )
@@ -120,6 +157,9 @@ class OptionFamilySummary(FrozenModel):
     total: Decimal | None
     observed_start: AwareDatetime | None
     observed_end: AwareDatetime | None
+    quality_counts: dict[Literal["fresh", "stale", "missing", "unknown", "future"], int] = Field(
+        default_factory=dict
+    )
 
 
 class SourceSummary(FrozenModel):
@@ -130,15 +170,18 @@ class SourceSummary(FrozenModel):
     observed_at: AwareDatetime | None
     resolution: str
     coverage: str
-    metrics: tuple[Metric, ...]
     option_instrument_count: int
     option_families: tuple[OptionFamilySummary, ...]
     freshness_counts: dict[str, int]
     unknowns: tuple[str, ...]
     failure: SourceFailure | None
+    availability: Literal["available", "missing", "unavailable"] = "missing"
+    metrics: tuple[MetricSummary, ...]
 
     @classmethod
-    def from_snapshot(cls, row: SourceSnapshot) -> "SourceSummary":
+    def from_snapshot(
+        cls, row: SourceSnapshot, *, max_age: timedelta | None = None
+    ) -> "SourceSummary":
         """Keep provenance; aggregate option families and collector freshness flags."""
         options = tuple(m for m in row.metrics if m.name.startswith("option_"))
         families = []
@@ -163,6 +206,14 @@ class SourceSummary(FrozenModel):
                     else None,
                     observed_start=min(observed) if observed else None,
                     observed_end=max(observed) if observed else None,
+                    quality_counts={
+                        quality: sum(
+                            MetricSummary.from_metric(m, snapshot=row, max_age=max_age).quality
+                            == quality
+                            for m in members
+                        )
+                        for quality in ("fresh", "stale", "missing", "unknown", "future")
+                    },
                 )
             )
         flags = {f"{m.name} [{m.coverage}]": m for m in options}
@@ -182,12 +233,23 @@ class SourceSummary(FrozenModel):
             observed_at=row.observed_at,
             resolution=row.resolution,
             coverage=row.coverage,
-            metrics=tuple(m for m in row.metrics if not m.name.startswith("option_")),
+            metrics=tuple(
+                MetricSummary.from_metric(m, snapshot=row, max_age=max_age)
+                for m in row.metrics
+                if not m.name.startswith("option_")
+            ),
             option_instrument_count=len({m.coverage for m in options}),
             option_families=tuple(families),
             freshness_counts=freshness_counts,
             unknowns=tuple(unknowns),
             failure=row.failure,
+            availability=(
+                "unavailable"
+                if row.failure is not None
+                else "available"
+                if row.metrics
+                else "missing"
+            ),
         )
 
 

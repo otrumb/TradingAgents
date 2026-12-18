@@ -206,7 +206,8 @@ def _evidence_lines(value: JsonValue, depth: int = 0) -> list[str]:
                         lines.extend(_evidence_lines(item, depth + 1))
                 else:
                     lines.append(
-                        f"{'  ' * depth}- {key}: {item if item is not None else 'unavailable'}"
+                        f"{'  ' * depth}- {key}: "
+                        f"{item if item is not None else 'unknown' if key.endswith(('_at', '_time')) else 'unavailable'}"
                     )
         case list():
             for item in value:

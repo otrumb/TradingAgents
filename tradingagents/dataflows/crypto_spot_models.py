@@ -139,6 +139,33 @@ class SpotPriceContext(FrozenModel):
             intraday=self.intraday,
             daily_failure=self.daily_failure,
             intraday_failure=self.intraday_failure,
+            daily_availability=(
+                "unavailable"
+                if self.daily_failure is not None
+                else "available"
+                if self.daily_candles
+                else "missing"
+            ),
+            intraday_quality=(
+                "not_fetched"
+                if self.analysis_date is not None
+                else "unavailable"
+                if self.intraday_failure is not None
+                else "unknown"
+                if self.intraday is not None
+                else "missing"
+            ),
+            current_day_finality=(
+                "not_eligible" if self.daily_candles and self.analysis_date is None else "unknown"
+            ),
+            current_day_eligible_at=(
+                datetime.combine(self.daily_candles[-1].server_time.date(), time.min, UTC)
+                + timedelta(days=1, milliseconds=5000)
+                if self.daily_candles
+                and self.daily_candles[-1].server_time is not None
+                and self.analysis_date is None
+                else None
+            ),
         )
 
     @model_validator(mode="after")
@@ -181,6 +208,10 @@ class SpotPriceSummary(FrozenModel):
     intraday: IntradayPrice | None
     daily_failure: SourceFailure | None
     intraday_failure: SourceFailure | None
+    daily_availability: Literal["available", "missing", "unavailable"] = "missing"
+    intraday_quality: Literal["unknown", "missing", "unavailable", "not_fetched"] = "missing"
+    current_day_finality: Literal["not_eligible", "unknown"] = "unknown"
+    current_day_eligible_at: AwareDatetime | None = None
 
 
 class CryptoAnalystContext(CryptoContext):
