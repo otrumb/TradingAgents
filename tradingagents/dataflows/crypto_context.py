@@ -20,6 +20,7 @@ from .crypto_exchange import (
     parse_options,
     parse_premium,
 )
+from .crypto_http import get_with_rate_limit_retry
 from .crypto_models import (
     Asset,
     ContextContractError,
@@ -172,7 +173,7 @@ def fetch_snapshot(session: requests.Session, endpoint: Endpoint, timeout: float
     metrics: tuple[Metric, ...] = ()
     failure = None
     try:
-        with session.get(endpoint.url, timeout=timeout, allow_redirects=False) as response:
+        with get_with_rate_limit_retry(session, endpoint.url, timeout=timeout) as response:
             response.raise_for_status()
             if response.is_redirect:
                 raise ContextContractError(field="unexpected public endpoint redirect")
@@ -215,8 +216,8 @@ def fetch_snapshot(session: requests.Session, endpoint: Endpoint, timeout: float
 def collect_crypto_context(request: SnapshotRequest) -> CryptoContext:
     """Collect latest ETH/BTC/SOL context. Call `.render()` for deterministic analyst text.
 
-    No historical input, credentials, retries, cache, or execution methods. Failures
-    belong to individual endpoints, so one unavailable provider retains other data.
+    No historical input, credentials, cache, or execution methods. Evidence requests
+    may retry one bounded 429 response; endpoint failures retain other provider data.
     """
     request = SnapshotRequest.model_validate(request)
     with requests.Session() as session:

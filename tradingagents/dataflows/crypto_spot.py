@@ -6,6 +6,7 @@ from typing import Final, assert_never, overload
 import requests
 from pydantic import TypeAdapter, ValidationError
 
+from .crypto_http import get_with_rate_limit_retry
 from .crypto_models import ContextContractError, SnapshotRequest, SourceFailure
 from .crypto_relative_models import (
     RelativeDailyCandle,
@@ -33,7 +34,7 @@ SYMBOL: Final = TypeAdapter(SpotSymbol)
 
 def public_get(session: requests.Session, path: str, timeout: float) -> str:
     """Use fixed public host, reject redirects, never forward credentials."""
-    with session.get(f"{HOST}{path}", timeout=timeout, allow_redirects=False) as response:
+    with get_with_rate_limit_retry(session, f"{HOST}{path}", timeout=timeout) as response:
         response.raise_for_status()
         if response.is_redirect:
             raise ContextContractError(field="spot endpoint redirect")
@@ -81,9 +82,15 @@ def collect_spot_prices(
         try:
             path = f"/api/v3/klines?symbol={symbol}&interval=1d&timeZone=0&limit=365"
             if dated.analysis_date is None:
-                clock = ServerClock.model_validate_json(
-                    public_get(session, "/api/v3/time", request.timeout_seconds)
-                )
+                with session.get(
+                    f"{HOST}/api/v3/time",
+                    timeout=request.timeout_seconds,
+                    allow_redirects=False,
+                ) as response:
+                    response.raise_for_status()
+                    if response.is_redirect:
+                        raise ContextContractError(field="spot endpoint redirect")
+                    clock = ServerClock.model_validate_json(response.text)
                 server_time = utc_milliseconds(clock.serverTime)
                 cutoff = server_time - timedelta(milliseconds=5000)
             else:

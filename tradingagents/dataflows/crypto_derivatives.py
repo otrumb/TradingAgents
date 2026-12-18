@@ -17,6 +17,7 @@ from .crypto_derivatives_models import (
     InterestWire,
     Symbol,
 )
+from .crypto_http import get_with_rate_limit_retry
 from .crypto_models import SnapshotRequest
 
 FUNDING_URL: Final = "https://fapi.binance.com/fapi/v1/fundingRate"
@@ -96,7 +97,8 @@ def collect_derivatives(request: SnapshotRequest) -> DerivativesHistory:
             collected: dict[datetime, FundingObservation] = {}
             # 30 days at Binance's shortest 1h funding cadence fit within two 1000-row pages.
             for _ in range(2):
-                with session.get(
+                with get_with_rate_limit_retry(
+                    session,
                     FUNDING_URL,
                     params={
                         "symbol": symbol,
@@ -105,7 +107,6 @@ def collect_derivatives(request: SnapshotRequest) -> DerivativesHistory:
                         "limit": 1000,
                     },
                     timeout=request.timeout_seconds,
-                    allow_redirects=False,
                 ) as response:
                     response.raise_for_status()
                     if response.is_redirect:
@@ -136,7 +137,8 @@ def collect_derivatives(request: SnapshotRequest) -> DerivativesHistory:
         except (ValidationError, DerivativesContractError, InvalidOperation) as exc:
             funding_failure = parse_failure(exc)
         try:
-            with session.get(
+            with get_with_rate_limit_retry(
+                session,
                 INTEREST_URL,
                 params={
                     "symbol": symbol,
@@ -146,7 +148,6 @@ def collect_derivatives(request: SnapshotRequest) -> DerivativesHistory:
                     "limit": 500,
                 },
                 timeout=request.timeout_seconds,
-                allow_redirects=False,
             ) as response:
                 response.raise_for_status()
                 if response.is_redirect:
