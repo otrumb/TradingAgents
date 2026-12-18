@@ -1,6 +1,7 @@
 """Localized explanations of typed watch and comparison facts."""
 
 from datetime import UTC
+from decimal import ROUND_HALF_UP, Decimal
 
 from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.dataflows.crypto_watch_models import WatchDecision
@@ -42,13 +43,15 @@ def missing_setup_explanation(watch: WatchDecision, language: ReportLanguage) ->
             "close below previous candle low",
             "giá đóng cửa dưới đáy nến trước",
         ),
-        "min_pullback_low_minus_own_ema20": (
-            "at least one of the previous three 4h candles has low <= its own EMA20",
-            "ít nhất một trong 3 nến 4h trước có đáy <= EMA20 của chính nến đó",
+    }
+    pullbacks = {
+        "long:min_pullback_low_minus_own_ema20": (
+            "closest low above its own EMA20",
+            "đáy gần nhất còn trên EMA20 của chính nến đó",
         ),
-        "max_pullback_high_minus_own_ema20": (
-            "at least one of the previous three 4h candles has high >= its own EMA20",
-            "ít nhất một trong 3 nến 4h trước có đỉnh >= EMA20 của chính nến đó",
+        "short:max_pullback_high_minus_own_ema20": (
+            "closest high below its own EMA20",
+            "đỉnh gần nhất còn dưới EMA20 của chính nến đó",
         ),
     }
     failed = []
@@ -58,7 +61,42 @@ def missing_setup_explanation(watch: WatchDecision, language: ReportLanguage) ->
             and condition.name.startswith(f"{watch.bias}:")
             and not condition.met
         ):
+            if condition.name in pullbacks:
+                en, vi = pullbacks[condition.name]
+                gap = abs(condition.observed)
+                rounded = gap.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                distance = "<0.01" if gap and rounded == 0 else f"{rounded:.2f}"
+                failed.append(
+                    f"{label(language, en, vi)} {distance} USDT "
+                    + label(language, "(previous three 4h candles)", "(3 nến 4h trước)")
+                    + f" [{condition.name}]; "
+                    + label(language, "failed", "chưa đạt")
+                )
+                continue
             en, vi = descriptions[condition.name.split(":", 1)[1]]
+            if condition.name in {"short:close_below_ema20", "long:close_above_ema20"}:
+                gap = condition.observed - condition.threshold
+                relation = (
+                    label(language, "above", "trên")
+                    if gap > 0
+                    else label(language, "below", "dưới")
+                    if gap < 0
+                    else label(language, "equal to", "bằng")
+                )
+                rounded = abs(gap).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                distance = "<0.01" if gap and rounded == 0 else f"{rounded:.2f}"
+                failed.append(
+                    f"[{condition.name}]: "
+                    f"{label(language, 'close', 'giá đóng cửa')} {condition.observed:.2f} "
+                    f"{relation} EMA20 {condition.threshold:.2f}; "
+                    f"{label(language, 'gap', 'chênh lệch')} {distance} USDT; "
+                    + label(
+                        language, "prices rounded to 2 decimals", "giá làm tròn 2 chữ số thập phân"
+                    )
+                    + f"; {label(language, 'required', 'yêu cầu')} close {condition.comparison} EMA20; "
+                    + label(language, "failed", "chưa đạt")
+                )
+                continue
             failed.append(
                 f"{label(language, en, vi)} [{condition.name}]: "
                 f"{label(language, 'observed', 'quan sát')}={condition.observed}; "
@@ -113,6 +151,16 @@ def baseline_summary(context: ReportContext | None, language: ReportLanguage) ->
     changes = []
     if delta.rating.changed:
         changes.append(f"Market Bias: {delta.rating.previous} -> {delta.rating.current}")
+    if (
+        delta.watch_action.previous == delta.watch_action.current == "wait"
+        and delta.watch_reasons is not None
+        and delta.watch_reasons.changed
+    ):
+        changes.append(
+            label(language, "WAIT reason", "Lý do WAIT")
+            + f": {', '.join(delta.watch_reasons.previous)} -> "
+            + ", ".join(delta.watch_reasons.current)
+        )
     if delta.watch_details is not None:
         for frame in delta.watch_details.timeframes:
             if (

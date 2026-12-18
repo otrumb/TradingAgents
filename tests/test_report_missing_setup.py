@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from decimal import Decimal
 from html import unescape
@@ -7,6 +8,7 @@ import pytest
 
 from tests.test_futures_outlook import snapshot
 from tradingagents.agents.schemas import PortfolioRating
+from tradingagents.dataflows.crypto_watch_diagnostics import ema
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.futures_outlook_models import unavailable_outlook
 from tradingagents.report_language import ReportLanguage
@@ -96,7 +98,10 @@ def test_missing_setup_renders_only_failed_bias_side_four_hour_tests(
         f"{bias}:{name}" for name in failed
     ]
     for condition in watch.conditions:
-        if condition.interval == "4h" and condition.name in summary:
+        if condition.interval == "4h" and condition.name in summary and asset != "BTC":
+            if condition.name.endswith("_ema20"):
+                assert f"close {condition.comparison} EMA20" in summary
+                continue
             observed_label = "quan sát" if language == "vi" else "observed"
             required_label = "ngưỡng yêu cầu" if language == "vi" else "required threshold"
             assert (
@@ -111,6 +116,90 @@ def test_missing_setup_renders_only_failed_bias_side_four_hour_tests(
     assert summary.removeprefix("- ") in unescape(
         (tmp_path / "complete_report.html").read_text(encoding="utf-8")
     )
+    assert state == before
+
+
+@pytest.mark.parametrize("language", ["en", "vi"])
+@pytest.mark.parametrize("direction", [-1, 1])
+@pytest.mark.parametrize(
+    ("gap", "display"),
+    [("1027.77508", "1027.78"), ("20.5564", "20.56"), ("0.004", "<0.01"), ("0.005", "0.01")],
+)
+def test_rendered_pullback_gap_uses_own_ema20_distance_without_rounding_to_zero(
+    tmp_path: Path, language: ReportLanguage, direction: int, gap: str, display: str
+) -> None:
+    source = snapshot(direction=direction, wait=False)
+    four = source.series[1]
+    candles = [
+        c.model_copy(
+            update={field: getattr(c, field) * 1000 for field in ("open", "high", "low", "close")}
+        )
+        for c in four.candles
+    ]
+    averages = ema(tuple(c.close for c in candles), 20)
+    boundary = "high" if direction < 0 else "low"
+    for index in range(len(candles) - 4, len(candles) - 1):
+        candles[index] = candles[index].model_copy(
+            update={
+                boundary: averages[index] + Decimal(gap) * direction,
+            }
+        )
+    source = source.model_copy(
+        update={
+            "series": (
+                source.series[0],
+                four.model_copy(update={"candles": tuple(candles)}),
+                source.series[2],
+            )
+        }
+    )
+    watch = evaluate_watch(source)
+    name = (
+        "short:max_pullback_high_minus_own_ema20"
+        if direction < 0
+        else "long:min_pullback_low_minus_own_ema20"
+    )
+    condition = next(c for c in watch.conditions if c.interval == "4h" and c.name == name)
+    assert condition.observed == Decimal(gap) * direction
+    assert not condition.met
+    state = {
+        "asset_type": "crypto",
+        "company_of_interest": "BTC-USD",
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+        "crypto_futures_watch_data": watch.model_dump_json(),
+    }
+    before = deepcopy(state)
+
+    write_report_tree(
+        state,
+        "BTC-USD",
+        tmp_path,
+        settings={
+            "output_language": "Vietnamese" if language == "vi" else "English",
+        },
+    )
+
+    expected = {
+        ("en", -1): "closest high below its own EMA20",
+        ("en", 1): "closest low above its own EMA20",
+        ("vi", -1): "đỉnh gần nhất còn dưới EMA20 của chính nến đó",
+        ("vi", 1): "đáy gần nhất còn trên EMA20 của chính nến đó",
+    }[language, direction]
+    summary = (tmp_path / "0_summary/decision.md").read_text(encoding="utf-8")
+    assert f"{expected} {display} USDT" in summary
+    assert f"[{name}]" in summary
+    assert f"{expected} {display} USDT" in unescape(
+        (tmp_path / "complete_report.html").read_text(encoding="utf-8")
+    )
+    for key, filename in (
+        ("crypto_futures_watch_evidence", "crypto_futures_watch.json"),
+        ("crypto_futures_watch_data", "crypto_futures_watch_decision.json"),
+    ):
+        assert (tmp_path / "evidence" / filename).read_text(encoding="utf-8") == json.dumps(
+            json.loads(before[key]),
+            sort_keys=True,
+            indent=2,
+        )
     assert state == before
 
 
