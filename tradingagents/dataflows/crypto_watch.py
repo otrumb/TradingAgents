@@ -6,6 +6,7 @@ from typing import Final
 import requests
 from pydantic import TypeAdapter, ValidationError
 
+from .crypto_http import get_with_rate_limit_retry
 from .crypto_models import ContextContractError, SourceFailure
 from .crypto_spot_models import KlineRow, ServerClock, utc_milliseconds
 from .crypto_watch_models import (
@@ -24,7 +25,7 @@ ROWS: Final = TypeAdapter(tuple[KlineRow, ...])
 
 
 def _get(session: requests.Session, path: str, timeout: float) -> str:
-    with session.get(f"{HOST}{path}", timeout=timeout, allow_redirects=False) as response:
+    with get_with_rate_limit_retry(session, f"{HOST}{path}", timeout=timeout) as response:
         response.raise_for_status()
         if 300 <= response.status_code < 400:
             raise ContextContractError(field="watch redirect")
@@ -35,7 +36,13 @@ def _clock(
     session: requests.Session, timeout: float, stage: str
 ) -> tuple[datetime | None, SourceFailure | None]:
     try:
-        clock = ServerClock.model_validate_json(_get(session, "/fapi/v1/time", timeout))
+        with session.get(
+            f"{HOST}/fapi/v1/time", timeout=timeout, allow_redirects=False
+        ) as response:
+            response.raise_for_status()
+            if 300 <= response.status_code < 400:
+                raise ContextContractError(field="watch redirect")
+            clock = ServerClock.model_validate_json(response.text)
         return utc_milliseconds(clock.serverTime), None
     except requests.HTTPError as exc:
         return None, SourceFailure(

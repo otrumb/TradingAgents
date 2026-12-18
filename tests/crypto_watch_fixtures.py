@@ -67,6 +67,8 @@ def watch_wire(monkeypatch):
         response = requests.Response()
         response.status_code = 302 if payload == "redirect" else 429 if payload == "429" else 200
         response.headers["Location"] = "https://example.com/private"
+        if "retry_after" in state:
+            response.headers["Retry-After"] = state["retry_after"]
         response.request = request
         response._content = json.dumps(payload).encode()
         response._content_consumed = True

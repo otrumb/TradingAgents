@@ -100,6 +100,16 @@ def test_failed_clock_never_collects_candles(watch_wire, payload, kind):
     assert "initial" in snapshot.clock_failure.detail
 
 
+def test_clock_429_is_not_retried_even_with_retry_after(watch_wire):
+    watch_wire["clock"] = "429"
+    watch_wire["retry_after"] = "1"
+
+    snapshot = collect_watch(WatchRequest(asset="BTC", timeout_seconds=7))
+
+    assert [path for path, _ in watch_wire["calls"]] == ["/fapi/v1/time"]
+    assert snapshot.clock_failure.kind == "http"
+
+
 @pytest.mark.parametrize(
     "payload,kind",
     [
