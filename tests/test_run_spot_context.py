@@ -160,3 +160,89 @@ def test_eth_relative_collected_once_and_resume_zero_refetch(monkeypatch, histor
     assert str(calls[0].analysis_date) == (day if historical else "None")
     assert json.loads(state["crypto_relative_evidence"])["symbol"] == "ETHBTC"
     assert state["relative_bias_7d"] == "REVIEW"
+
+
+def test_current_eth_analysts_reuse_run_spot_without_duplicate_provider_reads(monkeypatch):
+    import tradingagents.graph.trading_graph as module
+    from tradingagents.agents import tools
+    from tradingagents.agents.analysts import crypto_analyst
+    from tradingagents.dataflows.crypto_models import CryptoContext
+
+    now = datetime(2026, 8, 14, 12, tzinfo=UTC)
+
+    class Clock(datetime):
+        @staticmethod
+        def now(tz):
+            return now
+
+    monkeypatch.setattr(module, "datetime", Clock)
+    monkeypatch.setattr(crypto_analyst, "datetime", Clock)
+    monkeypatch.setattr(module, "initialize_decisions", lambda state, *args, **kwargs: state)
+    monkeypatch.setattr(
+        "tradingagents.dataflows.crypto_context.collect_crypto_context",
+        lambda request: CryptoContext(asset=request.asset, snapshots=()),
+    )
+    calls = []
+    opened = int(datetime(2026, 8, 12, tzinfo=UTC).timestamp()) * 1000
+
+    def send(session, request, **kwargs):
+        url = urlsplit(request.url)
+        symbol = parse_qs(url.query).get("symbol", [None])[0]
+        calls.append((url.path, symbol))
+        payload = {
+            "/api/v3/time": {"serverTime": int(now.timestamp()) * 1000},
+            "/api/v3/klines": [
+                [
+                    opened,
+                    "100",
+                    "120",
+                    "90",
+                    "110",
+                    "20",
+                    opened + 86400000 - 1,
+                    "2000",
+                    10,
+                    "10",
+                    "1000",
+                    "0",
+                ]
+            ],
+            "/api/v3/ticker/price": {"symbol": symbol, "price": "115"},
+        }
+        response = requests.Response()
+        response.status_code = 200
+        response.request = request
+        response._content = json.dumps(payload[url.path]).encode()
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(requests.Session, "send", send)
+    graph = object.__new__(TradingAgentsGraph)
+    graph.propagator = Propagator()
+    graph.resolve_instrument_context = lambda *args: ""
+
+    state = graph.create_run_state("ETH-USD", now.date().isoformat(), "crypto")
+    before_analysts = tuple(calls)
+    tools.get_verified_market_snapshot.func(
+        "ETH-USD",
+        now.date().isoformat(),
+        trade_date=now.date().isoformat(),
+        asset_type="crypto",
+        crypto_market_data=state["crypto_market_data"],
+    )
+    crypto_analyst.collect_crypto_report(
+        "ETH-USD", now.date().isoformat(), state["crypto_market_data"]
+    )
+
+    assert (
+        calls
+        == list(before_analysts)
+        == [
+            ("/api/v3/time", None),
+            ("/api/v3/klines", "ETHUSDT"),
+            ("/api/v3/ticker/price", "ETHUSDT"),
+            ("/api/v3/time", None),
+            ("/api/v3/klines", "ETHBTC"),
+            ("/api/v3/ticker/price", "ETHBTC"),
+        ]
+    )
