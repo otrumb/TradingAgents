@@ -24,7 +24,7 @@ from tradingagents.forecast_cohort_reporting import (
     comparison_lines,
     journal_cohort_rows,
 )
-from tradingagents.forecast_journal import prior_scores, run_facts
+from tradingagents.forecast_journal import journal_report_snapshot, prior_scores, run_facts
 from tradingagents.memory import TradingMemoryLog
 from tradingagents.report_delta import (
     ReportDelta,
@@ -62,7 +62,7 @@ def report_context(
         return None
     current, forecast = run_facts(state)
     history = tuple(
-        ReportSnapshot.model_validate_json(json.dumps(entry["report_snapshot"]))
+        journal_report_snapshot(entry)
         for entry in journal.load_entries()
         if "report_snapshot" in entry
     )

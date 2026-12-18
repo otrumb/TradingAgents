@@ -12,6 +12,7 @@ from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
 from tradingagents.memory import TradingMemoryLog
+from tradingagents.memory.journal_records import Entry
 from tradingagents.relative_run import RelativeBias
 from tradingagents.report_delta import ReportSnapshot, WatchDetails
 from tradingagents.report_futures_outlook import validated_outlook
@@ -49,11 +50,27 @@ def run_facts(state: dict) -> tuple[ReportSnapshot, FuturesForecast | None]:
             if state.get("relative_bias_7d")
             else None,
             watch_action=watch.action if watch is not None else None,
+            watch_reasons=watch.reasons if watch is not None else None,
             watch_details=WatchDetails.from_decision(watch) if watch is not None else None,
             outlook_leaning=outlook.leaning if outlook is not None else None,
         ),
         FuturesForecast(decision=watch) if watch is not None else None,
     )
+
+
+def journal_report_snapshot(entry: Entry) -> ReportSnapshot:
+    """Recover legacy reasons only from the same entry's matching frozen watch."""
+    snapshot = ReportSnapshot.model_validate_json(json.dumps(entry["report_snapshot"]))
+    if snapshot.watch_reasons is None and "futures_forecast" in entry:
+        forecast = FuturesForecast.model_validate_json(json.dumps(entry["futures_forecast"]))
+        decision = forecast.decision
+        if (
+            decision.asset == crypto_base(snapshot.ticker)
+            and decision.action == snapshot.watch_action
+            and WatchDetails.from_decision(decision) == snapshot.watch_details
+        ):
+            return snapshot.model_copy(update={"watch_reasons": decision.reasons})
+    return snapshot
 
 
 def prior_scores(journal: TradingMemoryLog, state: dict) -> tuple[ForecastScore, ...]:

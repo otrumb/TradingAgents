@@ -13,6 +13,7 @@ from tradingagents.dataflows.crypto_watch_models import (
     INTERVALS,
     Direction,
     Interval,
+    WaitReason,
     WatchCondition,
     WatchDecision,
 )
@@ -92,6 +93,7 @@ class ReportSnapshot(FrozenModel):
     watch_action: WatchAction | None = None
     outlook_leaning: Leaning | None = None
     watch_details: WatchDetails | None = None
+    watch_reasons: tuple[WaitReason, ...] | None = None
 
 
 Value = TypeVar("Value")
@@ -161,6 +163,7 @@ class ReportDelta:
     watch_action: FieldDelta[WatchAction | None]
     outlook_leaning: FieldDelta[Leaning | None]
     watch_details: WatchDetailsDelta | None = None
+    watch_reasons: FieldDelta[tuple[WaitReason, ...]] | None = None
 
 
 def compare_prior_report(
@@ -194,6 +197,9 @@ def compare_report(current: ReportSnapshot, previous: ReportSnapshot) -> ReportD
         relative_bias=FieldDelta(previous.relative_bias, current.relative_bias),
         watch_action=FieldDelta(previous.watch_action, current.watch_action),
         outlook_leaning=FieldDelta(previous.outlook_leaning, current.outlook_leaning),
+        watch_reasons=FieldDelta(previous.watch_reasons, current.watch_reasons)
+        if previous.watch_reasons is not None and current.watch_reasons is not None
+        else None,
         watch_details=compare_watch_details(previous.watch_details, current.watch_details)
         if previous.watch_details is not None and current.watch_details is not None
         else None,
