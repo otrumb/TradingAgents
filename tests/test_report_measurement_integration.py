@@ -221,6 +221,24 @@ def test_current_wait_is_distinct_from_historical_wait_coverage(tmp_path: Path) 
     assert evidence["aggregate"]["wait_count"] == 0
 
 
+def test_human_measurements_compact_historical_wait_rows_but_keep_current_wait(
+    tmp_path: Path,
+) -> None:
+    journal = TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")})
+    store(journal, forecast("wait"))
+    context = report_context(journal, state())
+    assert context is not None and context.aggregate.wait_count == 1
+
+    text = measurement_parts(context)[0][2][0][2]
+    write_measurement_evidence(tmp_path, context)
+    evidence = json.loads((tmp_path / "evidence/report_measurements.json").read_text())
+
+    assert text.count("signal=wait; status=wait") == 1
+    assert "Historical WAIT entry details: 1 compacted" in text
+    assert len(evidence["entries"]) == 2
+    assert evidence["aggregate"]["wait_count"] == 1
+
+
 def test_directional_matured_measurements_show_metrics(tmp_path: Path) -> None:
     journal = TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")})
     store(journal, forecast())

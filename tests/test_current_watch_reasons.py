@@ -48,3 +48,29 @@ def test_current_watch_reasons_never_come_from_matching_historical_wait(
     legacy = context.model_dump()
     legacy.pop("current_watch_reasons")
     assert ReportContext.model_validate(legacy).current_watch_reasons == ()
+
+
+def test_absent_current_forecast_compacts_matching_historical_wait(tmp_path: Path) -> None:
+    journal = TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")})
+    historical = forecast("wait")
+    store(journal, historical)
+    current = state()
+    current.pop("crypto_futures_watch_data")
+
+    context = report_context(journal, current)
+    assert context is not None
+    context = context.model_copy(
+        update={
+            "snapshot": context.snapshot.model_copy(
+                update={
+                    "watch_action": historical.decision.action,
+                    "watch_reasons": historical.decision.reasons,
+                }
+            )
+        }
+    )
+
+    text = measurement_parts(context)[0][2][0][2]
+
+    assert "signal=wait; status=wait" not in text
+    assert "Historical WAIT entry details: 1 compacted" in text

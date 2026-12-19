@@ -29,6 +29,7 @@ from tradingagents.memory import TradingMemoryLog
 from tradingagents.report_delta import (
     ReportDelta,
     ReportSnapshot,
+    WatchDetails,
     compare_prior_report,
     compare_report,
 )
@@ -249,7 +250,26 @@ def measurement_parts(context: ReportContext | None) -> list:
             for line in comparison_lines(context.forecast_worth_comparisons)
         )
         lines.append("- Forecast entry details: see measurements appendix")
+        current_wait = (
+            context.entries[-1]
+            if context.entries
+            and context.current_watch_reasons
+            and context.entries[-1].score.entry.status == "wait"
+            and context.entries[-1].forecast.decision.action == context.snapshot.watch_action
+            and context.entries[-1].forecast.decision.reasons == context.snapshot.watch_reasons
+            and WatchDetails.from_decision(context.entries[-1].forecast.decision)
+            == context.snapshot.watch_details
+            else None
+        )
+        historical_wait_count = sum(
+            item.score.entry.status == "wait" and item is not current_wait
+            for item in context.entries
+        )
+        if historical_wait_count:
+            lines.append(f"- Historical WAIT entry details: {historical_wait_count} compacted")
         for item in context.entries:
+            if item.score.entry.status == "wait" and item is not current_wait:
+                continue
             detail = (
                 f"- {item.forecast.decision.symbol}: signal={item.signal_validity}; status={item.score.entry.status}; "
                 f"reference close={item.reference_close}; current close={item.current_close}; "
