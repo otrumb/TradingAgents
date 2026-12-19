@@ -18,6 +18,7 @@ from tradingagents.relative_run import (
     is_relative_run,
     relative_evidence,
 )
+from tradingagents.report_futures_scenarios import render_wait_scenarios
 from tradingagents.report_language import ReportLanguage
 from tradingagents.report_summary_context import (
     conflict_explanation,
@@ -78,6 +79,11 @@ def decision_summary(
     relative_facts = (
         RelativeSummaryFacts.from_evidence(state, relative) if is_relative_run(state) else None
     )
+    scenarios = (
+        render_wait_scenarios(snapshot, watch, language)
+        if snapshot is not None and watch is not None and watch.action == "wait"
+        else []
+    )
     if language == "vi":
         relative_lines = (
             [
@@ -91,6 +97,7 @@ def decision_summary(
         relative_lines.append(
             _vietnamese_summary(state, action, FuturesSummaryFacts(watch, outlook))
         )
+        relative_lines.extend(scenarios)
         return "\n".join(relative_lines)
     if allocation is None and action is None and watch is None and not is_relative_run(state):
         return ""
@@ -147,6 +154,7 @@ def decision_summary(
     observed = observed_sources(state, include_patterns=False)
     if observed:
         lines.append("- Observed evidence: " + observed)
+    lines.extend(scenarios)
     return "\n".join(lines)
 
 
