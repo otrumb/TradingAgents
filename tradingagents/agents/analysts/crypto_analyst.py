@@ -3,7 +3,7 @@
 import json
 from collections.abc import Callable
 from datetime import UTC, date, datetime
-from typing import TypedDict
+from typing import Final, TypedDict
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -11,9 +11,28 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from tradingagents.agents.context import get_language_instruction
 from tradingagents.agents.state import AgentState
 from tradingagents.crypto_report import render_public_evidence, without_json_dumps
+from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.crypto_models import CryptoContext, SnapshotRequest
 from tradingagents.dataflows.crypto_spot_models import CryptoAnalystContext, SpotPriceContext
 from tradingagents.dataflows.symbols import crypto_base
+from tradingagents.report_language import label, resolve_report_language
+
+_EVIDENCE_CLOCK: Final = (
+    "Freshness is relative to each source's recorded fetched_at or retrieved_at, "
+    "never your own current date/time or the analysis date at midnight. "
+    "Do not invent a now timestamp. Use supplied typed quality and freshness; "
+    "do not relabel evidence as future based on another clock. "
+    "Preserve typed future as future, not fresh; absent provider observation timestamps "
+    "remain unknown even when collection time is known."
+)
+_EVIDENCE_CLOCK_VI: Final = (
+    "Độ mới được đánh giá theo fetched_at hoặc retrieved_at đã ghi nhận của từng nguồn, "
+    "không theo ngày giờ hiện tại của mô hình hay thời điểm nửa đêm của ngày phân tích. "
+    "Không tự đặt thời điểm hiện tại. Dùng quality và freshness đã định kiểu; "
+    "không gán lại dữ liệu là future theo đồng hồ khác. "
+    "Giữ nguyên future, không coi là fresh; thời điểm quan sát do nhà cung cấp không có "
+    "vẫn là unknown dù đã biết thời điểm thu thập."
+)
 
 
 class CryptoReport(TypedDict):
@@ -95,10 +114,12 @@ def create_crypto_analyst(llm: BaseChatModel) -> Callable[[AgentState], CryptoRe
                     SystemMessage(
                         "You are a read-only crypto analyst. Analyze only supplied public "
                         "snapshots: positioning, derivatives, network activity, venue coverage, "
-                        "timestamps, freshness and unknowns. Missing data is not zero. "
+                        "timestamps, freshness and unknowns. "
+                        + _EVIDENCE_CLOCK
+                        + " Missing data is not zero. "
                         "Preserve typed quality: missing means null or empty successful evidence; "
                         "unavailable means explicit failure; unknown means freshness unproven, "
-                        "including measured values without timestamps. Future timestamps are not fresh. "
+                        "including measured values without timestamps. "
                         "Spot not_eligible describes candle finality, not provider publication. "
                         "Historical intraday not_fetched is intentional, not missing. "
                         "Snapshots describe current context. Derivatives features summarize observed "
@@ -125,7 +146,13 @@ def create_crypto_analyst(llm: BaseChatModel) -> Callable[[AgentState], CryptoRe
                 ]
             )
             report = (
-                without_json_dumps(response.text)
+                label(
+                    resolve_report_language("crypto", get_config().get("output_language")),
+                    _EVIDENCE_CLOCK,
+                    _EVIDENCE_CLOCK_VI,
+                )
+                + "\n\n"
+                + without_json_dumps(response.text)
                 + "\n\n"
                 + render_public_evidence(evidence.spot_prices, evidence)
             )
