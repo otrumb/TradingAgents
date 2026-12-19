@@ -79,6 +79,10 @@ def test_wait_reason_transition_uses_selected_known_baseline(
 
     summary = (tmp_path / "report/0_summary/decision.md").read_text(encoding="utf-8")
     assert ("missing_setup -> missing_trigger" in summary) == (baseline in {"typed", "frozen"})
+    assert (
+        "WAIT reason: previous=unavailable; current=missing_trigger" in summary
+        or "Lý do WAIT: trước đó=unavailable; hiện tại=missing_trigger" in summary
+    ) == (baseline in {"unknown", "saved_unknown"})
     assert "1d:" not in baseline_summary(context, language)
     assert "4h:" not in baseline_summary(context, language)
     assert context.snapshot.watch_reasons == ("missing_trigger",)

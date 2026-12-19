@@ -8,8 +8,10 @@ from typing import Literal, Self
 from pydantic import AwareDatetime, Field, ValidationError, model_validator
 
 from tradingagents.dataflows.crypto_models import ContextContractError, FrozenModel
+from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
+from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.dataflows.symbols import normalize_symbol, safe_ticker_component
-from tradingagents.report_delta import ReportSnapshot
+from tradingagents.report_delta import ReportSnapshot, WatchDetails
 
 
 class ReportRunMetadata(FrozenModel):
@@ -28,6 +30,55 @@ class ReportRunMetadata(FrozenModel):
         ):
             raise ContextContractError(field="report run identity/date/UTC timestamp")
         return self
+
+
+def _recover_watch_reasons(
+    directory: Path, root: Path, prior: ReportRunMetadata
+) -> ReportRunMetadata:
+    if prior.snapshot.watch_reasons is not None:
+        return prior
+    snapshot_path = directory / "evidence" / "report_snapshot.json"
+    decision_path = directory / "evidence" / "crypto_futures_watch_decision.json"
+    evidence_path = directory / "evidence" / "crypto_futures_watch.json"
+    try:
+        resolved_snapshot = snapshot_path.resolve()
+        resolved_decision = decision_path.resolve()
+        if (
+            snapshot_path.is_symlink()
+            or decision_path.is_symlink()
+            or not resolved_snapshot.is_relative_to(directory)
+            or not resolved_decision.is_relative_to(directory)
+            or not resolved_snapshot.is_relative_to(root)
+            or not resolved_decision.is_relative_to(root)
+        ):
+            return prior
+        snapshot = ReportSnapshot.model_validate_json(snapshot_path.read_bytes(), strict=True)
+        decision = WatchDecision.model_validate_json(decision_path.read_bytes(), strict=True)
+        if evidence_path.is_symlink():
+            return prior
+        if evidence_path.exists():
+            resolved_evidence = evidence_path.resolve()
+            if (
+                not resolved_evidence.is_relative_to(directory)
+                or not resolved_evidence.is_relative_to(root)
+                or evaluate_watch(
+                    WatchSnapshot.model_validate_json(evidence_path.read_bytes(), strict=True)
+                )
+                != decision
+            ):
+                return prior
+    except (OSError, RuntimeError, ValidationError):
+        return prior
+    if (
+        snapshot != prior.snapshot
+        or normalize_symbol(decision.symbol) != normalize_symbol(prior.ticker)
+        or decision.action != prior.snapshot.watch_action
+        or WatchDetails.from_decision(decision) != prior.snapshot.watch_details
+    ):
+        return prior
+    return prior.model_copy(
+        update={"snapshot": prior.snapshot.model_copy(update={"watch_reasons": decision.reasons})}
+    )
 
 
 def latest_prior_run(
@@ -63,7 +114,9 @@ def latest_prior_run(
             and prior.trade_date == current.trade_date
             and prior.created_at < current.created_at
         ):
-            candidates.append((prior.created_at, directory.name, prior))
+            candidates.append(
+                (prior.created_at, directory.name, _recover_watch_reasons(candidate, root, prior))
+            )
     return max(candidates, key=lambda item: (item[0], item[1]))[2] if candidates else None
 
 

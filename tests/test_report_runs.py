@@ -1,13 +1,16 @@
 import json
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from tests.test_forecast_integration import state
+from tests.test_futures_outlook import snapshot
+from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.graph.run_reports import RunReports
 from tradingagents.memory import TradingMemoryLog
-from tradingagents.report_delta import ReportSnapshot
+from tradingagents.report_delta import ReportSnapshot, WatchDetails
 from tradingagents.report_runs import ReportRunMetadata, latest_prior_run, write_run_metadata
 
 
@@ -229,3 +232,68 @@ def test_sidecar_normalized_ticker_takes_priority_over_journal(tmp_path: Path) -
     context = json.loads((destination / "evidence/report_measurements.json").read_text())
     assert context["delta"]["rating"] == {"previous": "Sell", "current": "Hold"}
     assert (tmp_path / "journal.md").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("mismatch", "expected"),
+    [
+        (None, ("missing_trigger",)),
+        ("decision_identity", None),
+        ("decision_details", None),
+        ("evidence", None),
+        ("snapshot", None),
+    ],
+)
+def test_prior_run_recovers_reasons_only_from_matching_typed_watch_artifacts(
+    tmp_path: Path, mismatch: str | None, expected: tuple[str, ...] | None
+) -> None:
+    source = snapshot()
+    decision = evaluate_watch(source)
+    previous = ReportSnapshot(
+        ticker="BTCUSDT",
+        trade_date=date(2026, 1, 8),
+        rating="Hold",
+        watch_action=decision.action,
+        watch_details=WatchDetails.from_decision(decision),
+    )
+    prior = ReportRunMetadata(
+        schema_version=1,
+        ticker="BTCUSDT",
+        trade_date=previous.trade_date,
+        created_at=datetime(2026, 1, 8, tzinfo=UTC),
+        snapshot=previous,
+    )
+    directory = tmp_path / "BTCUSDT_prior"
+    directory.mkdir()
+    write_run_metadata(directory, prior)
+    evidence = directory / "evidence"
+    (evidence / "report_snapshot.json").write_text(
+        previous.model_copy(update={"outlook_leaning": "long_leaning"}).model_dump_json()
+        if mismatch == "snapshot"
+        else previous.model_dump_json(),
+        encoding="utf-8",
+    )
+    artifact = decision
+    if mismatch == "decision_identity":
+        artifact = decision.model_copy(update={"asset": "ETH", "symbol": "ETHUSDT"})
+    elif mismatch == "decision_details":
+        artifact = decision.model_copy(
+            update={"latest_closes": (*decision.latest_closes[:2], Decimal(1))}
+        )
+    (evidence / "crypto_futures_watch_decision.json").write_text(
+        artifact.model_dump_json(), encoding="utf-8"
+    )
+    if mismatch == "evidence":
+        mismatched_source = source.model_copy(update={"asset": "ETH", "symbol": "ETHUSDT"})
+        (evidence / "crypto_futures_watch.json").write_text(
+            mismatched_source.model_dump_json(), encoding="utf-8"
+        )
+
+    selected = latest_prior_run(
+        tmp_path,
+        tmp_path / "BTCUSDT_current",
+        prior.model_copy(update={"created_at": prior.created_at + timedelta(hours=1)}),
+    )
+
+    assert selected is not None
+    assert selected.snapshot.watch_reasons == expected

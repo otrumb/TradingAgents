@@ -161,6 +161,19 @@ def baseline_summary(context: ReportContext | None, language: ReportLanguage) ->
             + f": {', '.join(delta.watch_reasons.previous)} -> "
             + ", ".join(delta.watch_reasons.current)
         )
+    elif (
+        delta.watch_action.previous == delta.watch_action.current == "wait"
+        and delta.watch_reasons is None
+        and context.snapshot.watch_reasons is not None
+    ):
+        changes.append(
+            label(
+                language,
+                "WAIT reason: previous=unavailable; current=",
+                "Lý do WAIT: trước đó=unavailable; hiện tại=",
+            )
+            + ", ".join(context.snapshot.watch_reasons)
+        )
     if delta.watch_details is not None:
         for frame in delta.watch_details.timeframes:
             if (
