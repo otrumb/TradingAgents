@@ -8,10 +8,18 @@ import pytest
 from tests.test_forecast_integration import state
 from tests.test_futures_outlook import snapshot
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
+from tradingagents.dataflows.crypto_watch_models import WatchSeries
 from tradingagents.graph.run_reports import RunReports
 from tradingagents.memory import TradingMemoryLog
 from tradingagents.report_delta import ReportSnapshot, WatchDetails
-from tradingagents.report_runs import ReportRunMetadata, latest_prior_run, write_run_metadata
+from tradingagents.report_measurements import report_context
+from tradingagents.report_prior_levels import observe_prior_levels
+from tradingagents.report_runs import (
+    ReportRunMetadata,
+    latest_prior_run,
+    latest_saved_run,
+    write_run_metadata,
+)
 
 
 class Reports(RunReports):
@@ -61,6 +69,276 @@ def metadata(stamp: datetime, rating: str = "Hold") -> ReportRunMetadata:
         ),
         strict=True,
     )
+
+
+def test_latest_saved_run_uses_latest_prior_date_and_strict_watch_cutoff(tmp_path: Path) -> None:
+    current = metadata(datetime(2026, 1, 9, tzinfo=UTC)).model_copy(
+        update={
+            "trade_date": date(2026, 1, 9),
+            "snapshot": metadata(datetime(2026, 1, 9, tzinfo=UTC)).snapshot.model_copy(
+                update={"trade_date": date(2026, 1, 9)}
+            ),
+        }
+    )
+    source = snapshot()
+    prior = metadata(datetime(2026, 1, 8, 12, tzinfo=UTC), "Buy")
+    directory = tmp_path / "BTCUSDT_prior_date"
+    directory.mkdir()
+    write_run_metadata(directory, prior)
+    evidence = directory / "evidence"
+    decision = evaluate_watch(source)
+    prior_snapshot = prior.snapshot.model_copy(
+        update={
+            "watch_action": decision.action,
+            "watch_details": WatchDetails.from_decision(decision),
+            "watch_reasons": decision.reasons,
+        }
+    )
+    write_run_metadata(directory, prior.model_copy(update={"snapshot": prior_snapshot}))
+    (evidence / "report_snapshot.json").write_text(prior_snapshot.model_dump_json())
+    (evidence / "crypto_futures_watch_decision.json").write_text(decision.model_dump_json())
+    (evidence / "crypto_futures_watch.json").write_text(source.model_dump_json())
+    current_watch = source.model_copy(
+        update={
+            "cutoff": source.cutoff + timedelta(hours=1),
+            "as_of": source.as_of + timedelta(hours=1),
+            "observable_at": source.observable_at + timedelta(hours=1),
+        }
+    )
+
+    selected = latest_saved_run(tmp_path, tmp_path / "BTCUSDT_current", current, current_watch)
+
+    assert selected is not None
+    assert selected.metadata.trade_date == date(2026, 1, 8)
+    assert selected.metadata.snapshot.rating == "Buy"
+    assert selected.watch == source
+
+
+def test_latest_saved_run_excludes_future_trade_date_and_equal_creation(tmp_path: Path) -> None:
+    now = datetime(2026, 1, 9, tzinfo=UTC)
+    current = metadata(now).model_copy(
+        update={
+            "trade_date": date(2026, 1, 9),
+            "snapshot": metadata(now).snapshot.model_copy(update={"trade_date": date(2026, 1, 9)}),
+        }
+    )
+    for name, trade_date, stamp in (
+        ("BTCUSDT_future_date", date(2026, 1, 10), now - timedelta(hours=1)),
+        ("BTCUSDT_equal_time", date(2026, 1, 8), now),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        candidate = metadata(stamp).model_copy(
+            update={
+                "trade_date": trade_date,
+                "snapshot": metadata(stamp).snapshot.model_copy(update={"trade_date": trade_date}),
+            }
+        )
+        write_run_metadata(directory, candidate)
+
+    assert latest_saved_run(tmp_path, tmp_path / "BTCUSDT_current", current, None) is None
+
+
+def test_latest_saved_run_does_not_authenticate_or_substitute_older_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 1, 9, tzinfo=UTC)
+    current = metadata(now).model_copy(
+        update={
+            "trade_date": date(2026, 1, 9),
+            "snapshot": metadata(now).snapshot.model_copy(update={"trade_date": date(2026, 1, 9)}),
+        }
+    )
+    for name, stamp, rating in (
+        ("BTCUSDT_older", now - timedelta(hours=2), "Buy"),
+        ("BTCUSDT_winner", now - timedelta(hours=1), "Sell"),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        write_run_metadata(directory, metadata(stamp, rating))
+    calls = []
+
+    def record(directory: Path, root: Path, *, require_evidence: bool):
+        calls.append((directory.name, require_evidence))
+        return None
+
+    monkeypatch.setattr("tradingagents.report_runs._watch_artifacts", record)
+
+    selected = latest_saved_run(tmp_path, tmp_path / "BTCUSDT_current", current, None)
+
+    assert selected is not None
+    assert selected.metadata.snapshot.rating == "Sell"
+    assert selected.watch is None
+    assert calls == [("BTCUSDT_winner", True)]
+
+
+def test_latest_prior_run_recovers_only_selected_candidate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 2, 1, tzinfo=UTC)
+    for name, stamp, rating in (
+        ("BTCUSDT_older", now - timedelta(hours=2), "Buy"),
+        ("BTCUSDT_winner", now - timedelta(hours=1), "Sell"),
+    ):
+        directory = tmp_path / name
+        directory.mkdir()
+        write_run_metadata(directory, metadata(stamp, rating))
+    calls = []
+
+    def record(directory: Path, root: Path, *, require_evidence: bool):
+        calls.append((directory.name, require_evidence))
+        return None
+
+    monkeypatch.setattr("tradingagents.report_runs._watch_artifacts", record)
+
+    selected = latest_prior_run(tmp_path, tmp_path / "BTCUSDT_current", metadata(now))
+
+    assert selected is not None
+    assert selected.snapshot.rating == "Sell"
+    assert calls == [("BTCUSDT_winner", False)]
+
+
+def test_untrusted_prior_watch_keeps_spot_delta_but_marks_watch_unavailable(tmp_path: Path) -> None:
+    source = metadata(datetime(2026, 1, 8, tzinfo=UTC), "Buy")
+    prior = source.model_copy(
+        update={
+            "snapshot": source.snapshot.model_copy(
+                update={"spot_action": "NO TRADE", "watch_action": "wait"}
+            )
+        }
+    )
+
+    context = report_context(
+        Reports(tmp_path).memory_log,
+        state(),
+        saved_run=prior,
+        saved_watch_comparable=False,
+    )
+
+    assert context is not None
+    assert context.delta is None
+    assert context.saved_delta is not None
+    assert context.saved_delta.spot_action.previous == "NO TRADE"
+    assert context.saved_delta.watch_action.previous is None
+    assert context.saved_watch_delta_status == "unavailable_missing_comparable_watch_details"
+
+
+def test_old_levels_differ_from_current_rolling_and_record_touch_return() -> None:
+    prior = snapshot()
+    one_hour = prior.series[2]
+    latest = one_hour.candles[-1]
+    first = latest.model_copy(
+        update={
+            "open_time": latest.open_time + timedelta(hours=1),
+            "close_time": latest.close_time + timedelta(hours=1),
+            "open": Decimal(200),
+            "high": Decimal(205),
+            "low": Decimal(200),
+            "close": Decimal(200),
+        }
+    )
+    second = first.model_copy(
+        update={
+            "open_time": first.open_time + timedelta(hours=1),
+            "close_time": first.close_time + timedelta(hours=1),
+            "open": Decimal(200),
+            "high": Decimal(250),
+            "low": Decimal(199),
+            "close": Decimal(201),
+        }
+    )
+    current = prior.model_copy(
+        update={
+            "cutoff": prior.cutoff + timedelta(hours=3),
+            "as_of": prior.as_of + timedelta(hours=3),
+            "observable_at": prior.observable_at + timedelta(hours=3),
+            "series": (
+                *prior.series[:2],
+                WatchSeries(interval="1h", candles=(*one_hour.candles, first, second)),
+            ),
+        }
+    )
+
+    result = observe_prior_levels(prior, current)
+
+    assert result.status == "available"
+    assert result.resistance is not None
+    assert result.resistance.level == Decimal(201)
+    assert result.resistance.status == "touched_returned"
+    assert result.resistance.touch_time == first.close_time
+    assert result.resistance.touch_extreme == Decimal(205)
+    assert max(c.high for c in current.series[2].candles[-21:-1]) == Decimal(205)
+    assert result.retest_lifecycle == "not_assessed"
+
+
+def test_old_levels_mark_two_boundary_candle_ambiguous_without_return_claim() -> None:
+    prior = snapshot()
+    hourly = prior.series[2]
+    latest = hourly.candles[-1]
+    both = latest.model_copy(
+        update={
+            "open_time": latest.open_time + timedelta(hours=1),
+            "close_time": latest.close_time + timedelta(hours=1),
+            "open": Decimal(200),
+            "high": Decimal(202),
+            "low": Decimal(198),
+            "close": Decimal(200),
+        }
+    )
+    current = prior.model_copy(
+        update={
+            "cutoff": prior.cutoff + timedelta(hours=2),
+            "as_of": prior.as_of + timedelta(hours=2),
+            "observable_at": prior.observable_at + timedelta(hours=2),
+            "series": (
+                *prior.series[:2],
+                WatchSeries(interval="1h", candles=(*hourly.candles, both)),
+            ),
+        }
+    )
+
+    result = observe_prior_levels(prior, current)
+
+    assert result.support is not None and result.resistance is not None
+    assert result.support.status == result.resistance.status == "two_boundaries_ambiguous"
+    assert result.support.touch_extreme == Decimal(198)
+    assert result.resistance.touch_extreme == Decimal(202)
+    assert result.support.touch_close == result.resistance.touch_close == Decimal(200)
+    assert result.support.return_time is None and result.resistance.return_time is None
+
+
+@pytest.mark.parametrize("case", ["gap", "missing"])
+def test_old_levels_are_explicitly_unavailable_for_uncertain_history(case: str) -> None:
+    prior = snapshot()
+    current = None
+    if case == "gap":
+        hourly = prior.series[2]
+        latest = hourly.candles[-1]
+        next_bar = latest.model_copy(
+            update={
+                "open_time": latest.open_time + timedelta(hours=2),
+                "close_time": latest.close_time + timedelta(hours=2),
+            }
+        )
+        current = prior.model_copy(
+            update={
+                "cutoff": prior.cutoff + timedelta(hours=3),
+                "as_of": prior.as_of + timedelta(hours=3),
+                "observable_at": prior.observable_at + timedelta(hours=3),
+                "series": (
+                    *prior.series[:2],
+                    WatchSeries(interval="1h", candles=(*hourly.candles, next_bar)),
+                ),
+            }
+        )
+
+    result = observe_prior_levels(prior, current)
+
+    assert result.status == "unavailable"
+    assert result.reason == (
+        "non_contiguous_1h_history" if case == "gap" else "missing_authenticated_watch"
+    )
+    assert result.retest_lifecycle == "not_assessed"
 
 
 def test_first_run_publishes_utc_metadata_and_unavailable_delta(tmp_path: Path) -> None:

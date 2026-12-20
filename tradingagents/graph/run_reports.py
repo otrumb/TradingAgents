@@ -4,11 +4,17 @@ from pathlib import Path
 
 import tradingagents
 from tradingagents.agents.rating import run_rating
+from tradingagents.dataflows.crypto_watch_models import WatchSnapshot
 from tradingagents.dataflows.symbols import safe_ticker_component
 from tradingagents.forecast_journal import run_facts
 from tradingagents.llm_clients import tier_provider
 from tradingagents.report_measurements import report_context
-from tradingagents.report_runs import ReportRunMetadata, latest_prior_run, write_run_metadata
+from tradingagents.report_runs import (
+    ReportRunMetadata,
+    latest_prior_run,
+    latest_saved_run,
+    write_run_metadata,
+)
 from tradingagents.reporting import write_report_tree
 
 
@@ -40,6 +46,7 @@ class RunReports:
         config = getattr(self, "config", {})
         metadata = None
         prior = None
+        measurement_prior = None
         if final_state.get("asset_type") == "crypto":
             snapshot, _ = run_facts(final_state)
             metadata = ReportRunMetadata(
@@ -50,8 +57,23 @@ class RunReports:
                 snapshot=snapshot,
             )
             if config.get("results_dir") is not None:
-                prior = latest_prior_run(
-                    Path(config["results_dir"]) / "reports", save_path, metadata
+                current_watch = (
+                    WatchSnapshot.model_validate_json(final_state["crypto_futures_watch_evidence"])
+                    if final_state.get("crypto_futures_watch_evidence")
+                    else None
+                )
+                prior = latest_saved_run(
+                    Path(config["results_dir"]) / "reports",
+                    save_path,
+                    metadata,
+                    current_watch,
+                )
+                measurement_prior = (
+                    prior.metadata
+                    if prior is not None and prior.metadata.trade_date == metadata.trade_date
+                    else latest_prior_run(
+                        Path(config["results_dir"]) / "reports", save_path, metadata
+                    )
                 )
         # An incomplete rewrite must not leave an old completion marker discoverable.
         (save_path / "evidence" / "report_run.json").unlink(missing_ok=True)
@@ -65,7 +87,10 @@ class RunReports:
                 self.memory_log,
                 final_state,
                 config.get("forecast_cohort_min_sample", 5),
-                prior_run=prior,
+                prior_run=measurement_prior,
+                saved_run=prior.metadata if prior is not None else None,
+                prior_watch=prior.watch if prior is not None else None,
+                saved_watch_comparable=prior is None or prior.watch is not None,
             )
             if final_state.get("asset_type") == "crypto"
             else None,

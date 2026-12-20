@@ -34,6 +34,7 @@ from tradingagents.report_delta import (
     compare_report,
 )
 from tradingagents.report_entry_quality import EntryQuality as EntryQuality
+from tradingagents.report_prior_levels import PriorLevelObservation, observe_prior_levels
 from tradingagents.report_runs import ReportRunMetadata
 
 
@@ -50,6 +51,12 @@ class ReportContext(FrozenModel):
     coverage: Literal["exact_available_1h_only"] = "exact_available_1h_only"
     forecast_worth_comparisons: tuple[CohortComparison, ...] = ()
     current_watch_reasons: tuple[str, ...] = ()
+    saved_delta: ReportDelta | None = None
+    saved_run_created_at: AwareDatetime | None = None
+    saved_watch_delta_status: Literal[
+        "available", "unavailable_missing_comparable_watch_details"
+    ] = "unavailable_missing_comparable_watch_details"
+    prior_level_observation: PriorLevelObservation | None = None
 
 
 def report_context(
@@ -58,6 +65,9 @@ def report_context(
     forecast_cohort_min_sample: int = 5,
     *,
     prior_run: ReportRunMetadata | None = None,
+    saved_run: ReportRunMetadata | None = None,
+    prior_watch: WatchSnapshot | None = None,
+    saved_watch_comparable: bool = True,
 ) -> ReportContext | None:
     if state.get("asset_type") != "crypto":
         return None
@@ -137,6 +147,18 @@ def report_context(
                     entry_worth=worth,
                 )
             )
+    comparable_saved = (
+        saved_run.snapshot
+        if saved_run is not None and saved_watch_comparable
+        else saved_run.snapshot.model_copy(
+            update={"watch_action": None, "watch_details": None, "watch_reasons": None}
+        )
+        if saved_run is not None
+        else None
+    )
+    saved_delta = (
+        compare_report(current, comparable_saved) if comparable_saved is not None else None
+    )
     delta = (
         compare_report(current, prior_run.snapshot)
         if prior_run is not None
@@ -150,6 +172,14 @@ def report_context(
     return ReportContext(
         snapshot=current,
         current_watch_reasons=forecast.decision.reasons if forecast is not None else (),
+        saved_delta=saved_delta,
+        saved_run_created_at=saved_run.created_at if saved_run is not None else None,
+        saved_watch_delta_status="available"
+        if saved_delta is not None and saved_delta.watch_details is not None
+        else "unavailable_missing_comparable_watch_details",
+        prior_level_observation=observe_prior_levels(prior_watch, evidence)
+        if saved_run is not None
+        else None,
         delta=delta,
         prior_run_created_at=prior_run.created_at if prior_run is not None else None,
         delta_scope=(
