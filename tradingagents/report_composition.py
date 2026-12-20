@@ -13,7 +13,11 @@ from tradingagents.report_decision import decision_summary
 from tradingagents.report_futures_outlook import render_outlook, validated_outlook
 from tradingagents.report_language import ReportLanguage, label, localized_labels
 from tradingagents.report_measurements import ReportContext
-from tradingagents.report_summary_context import baseline_summary
+from tradingagents.report_summary_context import (
+    baseline_summary,
+    prior_level_summary,
+    saved_comparison_summary,
+)
 
 ReportParts = list[tuple[str, str, list[tuple[str, str, str]]]]
 
@@ -37,7 +41,15 @@ def structured_parts(
     outlook = validated_outlook(state)
     summary = decision_summary(state, language, outlook=outlook)
     if summary and state.get("asset_type") == "crypto":
-        summary = baseline_summary(context, language) + "\n" + summary
+        summary = (
+            baseline_summary(context, language)
+            + "\n"
+            + saved_comparison_summary(context, language)
+            + "\n"
+            + prior_level_summary(context, language)
+            + "\n"
+            + summary
+        )
     if summary:
         parts.append(
             (

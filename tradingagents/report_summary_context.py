@@ -192,3 +192,84 @@ def baseline_summary(context: ReportContext | None, language: ReportLanguage) ->
             + "; ".join(changes)
         )
     return "\n".join(lines)
+
+
+def saved_comparison_summary(context: ReportContext | None, language: ReportLanguage) -> str:
+    heading = label(language, "Latest saved comparison", "So sánh báo cáo đã lưu gần nhất")
+    if context is None or context.saved_delta is None or context.saved_run_created_at is None:
+        return f"- {heading}: " + label(language, "unavailable", "chưa có dữ liệu")
+    delta = context.saved_delta
+    stamp = context.saved_run_created_at.astimezone(UTC).isoformat()
+    watch_previous = delta.watch_action.previous or "unavailable"
+    watch_current = delta.watch_action.current or "unavailable"
+    watch_status = context.saved_watch_delta_status
+    summary = (
+        f"- {heading}: analysis date={delta.previous_date}; created at={stamp} (UTC); "
+        f"Market Bias {delta.rating.previous} -> {delta.rating.current}; "
+        f"Spot Action {delta.spot_action.previous or 'unavailable'} -> "
+        f"{delta.spot_action.current or 'unavailable'}; "
+        f"Futures Watch {watch_previous} -> {watch_current} ({watch_status})."
+    )
+    transitions = []
+    if delta.watch_details is not None:
+        transitions.extend(
+            f"{frame.interval} {frame.previous.signal} -> {frame.current.signal}"
+            for frame in delta.watch_details.timeframes
+            if frame.previous is not None
+            and frame.current is not None
+            and frame.previous.signal != frame.current.signal
+        )
+    if delta.watch_reasons is not None and delta.watch_reasons.changed:
+        transitions.append(
+            label(language, "WAIT reason", "Lý do WAIT")
+            + f" {', '.join(delta.watch_reasons.previous)} -> "
+            + ", ".join(delta.watch_reasons.current)
+        )
+    if transitions:
+        summary += (
+            "\n  - "
+            + label(language, "Saved Watch changes", "Thay đổi Watch đã lưu")
+            + ": "
+            + "; ".join(transitions)
+            + "."
+        )
+    return summary
+
+
+def prior_level_summary(context: ReportContext | None, language: ReportLanguage) -> str:
+    heading = label(language, "Earlier saved 1h levels", "Mốc 1h từ báo cáo đã lưu trước")
+    if context is None or context.prior_level_observation is None:
+        return f"- {heading}: " + label(language, "unavailable", "chưa có dữ liệu")
+    observation = context.prior_level_observation
+    if observation.status == "unavailable":
+        return f"- {heading}: unavailable ({observation.reason}); retest lifecycle: not assessed."
+    assert observation.source_cutoff is not None
+    assert observation.source_window_start is not None
+    assert observation.source_window_end is not None
+    assert observation.observation_start is not None
+    assert observation.observation_end is not None
+    lines = [
+        f"- {heading}: source cutoff={observation.source_cutoff.astimezone(UTC).isoformat()} (UTC); "
+        f"fixed 20h window={observation.source_window_start.astimezone(UTC).isoformat()}.."
+        f"{observation.source_window_end.astimezone(UTC).isoformat()}; "
+        f"intervening finalized 1h bars={observation.observation_start.astimezone(UTC).isoformat()}.."
+        f"{observation.observation_end.astimezone(UTC).isoformat()}."
+    ]
+    for boundary in (observation.support, observation.resistance):
+        assert boundary is not None
+        evidence = f"status={boundary.status}"
+        if boundary.touch_time is not None:
+            evidence += (
+                f"; first touch close time={boundary.touch_time.astimezone(UTC).isoformat()}"
+                f"; extreme={boundary.touch_extreme}; close={boundary.touch_close}"
+            )
+        if boundary.return_time is not None:
+            evidence += (
+                f"; first inside close time={boundary.return_time.astimezone(UTC).isoformat()}"
+                f"; close={boundary.return_close}"
+            )
+        lines.append(f"  - Old 1h {boundary.side} {boundary.level}: {evidence}.")
+    lines.append(
+        "  - Retest lifecycle: not assessed; no order, entry, fill, stop, target, or signal inferred."
+    )
+    return "\n".join(lines)
