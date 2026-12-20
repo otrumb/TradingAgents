@@ -86,13 +86,55 @@ def test_adapter_validation_logs_no_evidence_or_exception_text(field, stage, cap
         result = create_futures_outlook(model)(state)
 
     if field == "crypto_futures_watch_data":
-        assert result is None
+        assert result.outlook is None
     else:
-        assert result.unavailable_reason == "validation_failed"
+        assert result.outlook.unavailable_reason == "validation_failed"
+    assert result.diagnostic.outcome == "failed"
+    assert result.diagnostic.failures[0].stage == stage
     model.with_structured_output.assert_not_called()
     assert len(caplog.records) == 1
     assert f"stage={stage} exception_class=ValidationError" in caplog.text
     assert SECRET not in repr(caplog.records[0].__dict__)
+
+
+def test_first_failure_recovered_is_sanitized_and_clean_success_has_no_details():
+    source = snapshot()
+    state = {
+        "crypto_futures_watch_data": evaluate_watch(source).model_dump_json(),
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+    }
+    exception = RuntimeError(SECRET)
+    exception.completion = SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="length", message=SECRET)],
+        usage=SECRET,
+    )
+    recovered_model = Mock()
+    recovered_model.with_structured_output.return_value = recovered_model
+    recovered_model.invoke.side_effect = [exception, payload(source)]
+    clean_model = Mock()
+    clean_model.with_structured_output.return_value = clean_model
+    clean_model.invoke.return_value = payload(source)
+
+    recovered = create_futures_outlook(recovered_model)(state)
+    clean = create_futures_outlook(clean_model)(state)
+
+    assert recovered.outlook.status == "available"
+    assert recovered.diagnostic.model_dump(mode="json") == {
+        "outcome": "recovered",
+        "failures": [
+            {
+                "stage": "invocation",
+                "exception_class": "RuntimeError",
+                "finish_reason": "length",
+            }
+        ],
+    }
+    assert clean.outlook.status == "available"
+    assert clean.diagnostic.model_dump(mode="json") == {
+        "outcome": "no_details",
+        "failures": [],
+    }
+    assert SECRET not in recovered.diagnostic.model_dump_json()
 
 
 @pytest.mark.parametrize("finish_reason", ["length", "content_filter", SECRET, None, [SECRET]])
