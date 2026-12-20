@@ -52,6 +52,9 @@ class AgentState(MessagesState):
     crypto_futures_outlook_data: NotRequired[
         Annotated[str, "Typed reference outlook JSON including provenance; never Spot policy"]
     ]
+    crypto_futures_outlook_diagnostic: NotRequired[
+        Annotated[str, "Sanitized per-run Futures outlook generation diagnostic JSON"]
+    ]
     crypto_pattern_evidence: Annotated[str, "Canonical descriptive CryptoPatternEvidence JSON"]
     crypto_pattern_report: Annotated[str, "Compact descriptive CryptoPatternSummary JSON"]
     crypto_relative_evidence: Annotated[str, "Validated ETHBTC run-start RelativePriceContext JSON"]

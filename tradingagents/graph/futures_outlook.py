@@ -7,19 +7,20 @@ from typing import Protocol
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import BaseModel, ValidationError
 
+from tradingagents.agents.futures_outlook import OutlookGenerationResult
 from tradingagents.agents.state import AgentState
 from tradingagents.dataflows.crypto_watch_models import WatchDecision
 from tradingagents.dataflows.symbols import crypto_base
 
 
 class FuturesOutlookGenerator(Protocol):
-    """Return typed outlook including provenance, or None when unavailable.
+    """Return diagnostic-aware output, typed legacy outlook, or None.
 
     The supplied state is a private copy of completed decisions and evidence.
     Implementations own domain validation; only their JSON enters graph state.
     """
 
-    def __call__(self, state: AgentState) -> BaseModel | None: ...
+    def __call__(self, state: AgentState) -> OutlookGenerationResult | BaseModel | None: ...
 
 
 FuturesOutlookFactory = Callable[[BaseChatModel], FuturesOutlookGenerator]
@@ -45,7 +46,13 @@ def create_futures_outlook_node(
             return {}
         if watch.asset != crypto_base(state["company_of_interest"]):
             return {}
-        outlook = generator(deepcopy(state))
+        result = generator(deepcopy(state))
+        if isinstance(result, OutlookGenerationResult):
+            update = {"crypto_futures_outlook_diagnostic": result.diagnostic.model_dump_json()}
+            if result.outlook is not None:
+                update["crypto_futures_outlook_data"] = result.outlook.model_dump_json()
+            return update
+        outlook = result
         return (
             {"crypto_futures_outlook_data": outlook.model_dump_json()}
             if outlook is not None
