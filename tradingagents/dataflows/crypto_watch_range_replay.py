@@ -1,8 +1,8 @@
-"""Offline replay of one 1h reaction rule, not every range touch or live Watch."""
+"""Offline 1h range reaction and retest research, separate from live Watch."""
 
 from bisect import bisect_left
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Context, Decimal, localcontext
 from operator import attrgetter
@@ -20,6 +20,7 @@ _CLOSE_OFFSET: Final = timedelta(milliseconds=1)
 _TICK: Final = timedelta(microseconds=1)
 _LOOKBACK: Final = 20
 _HOLD: Final = 168
+_RETEST_BARS: Final = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,12 +93,36 @@ class RangeReplay:
     short: RangeReplaySide
 
 
+@dataclass(frozen=True, slots=True)
+class RangeRetestSide(RangeReplaySide):
+    reaction_count: int
+    retest_pending_count: int
+    expired_count: int
+    invalidated_count: int
+    ambiguous_retest_count: int
+    duplicate_confirmation_count: int
+
+    @property
+    def confirmed_count(self) -> int:
+        return self.candidate_count
+
+
+@dataclass(frozen=True, slots=True)
+class RangeRetestReplay(RangeReplay):
+    long: RangeRetestSide
+    short: RangeRetestSide
+
+
+def _closed_hour_open(cutoff: datetime) -> datetime:
+    closed_hours = (cutoff - EPOCH + _CLOSE_OFFSET - _TICK) // _HOUR
+    return EPOCH + (closed_hours - 1) * _HOUR
+
+
 def _signal(prefix: WatchSnapshot) -> _Signal | Literal["insufficient", "none", "ambiguous"]:
     """Require scheduled signal candle, not just most recent available candle."""
     assert prefix.cutoff is not None and prefix.observable_at is not None
     bars = prefix.series[2].candles[-(_LOOKBACK + 1) :]
-    closed_hours = (prefix.cutoff - EPOCH + _CLOSE_OFFSET - _TICK) // _HOUR
-    expected_open = EPOCH + (closed_hours - 1) * _HOUR
+    expected_open = _closed_hour_open(prefix.cutoff)
     if len(bars) != _LOOKBACK + 1 or any(
         candle.open_time != expected_open - (_LOOKBACK - index) * _HOUR
         for index, candle in enumerate(bars)
@@ -190,6 +215,18 @@ def _metrics(rows: tuple[RangeReplayRow, ...]) -> RangeReplayMetrics:
         )
 
 
+def _select(completed: list[tuple[Side, RangeReplayRow]]) -> list[tuple[Side, RangeReplayRow]]:
+    selected: list[tuple[Side, RangeReplayRow]] = []
+    last_end = None
+    for side, row in sorted(
+        completed, key=lambda item: (item[1].maturity_at, item[1].observable_at)
+    ):
+        if last_end is None or row.entry_open >= last_end:
+            selected.append((side, row))
+            last_end = row.maturity_at
+    return selected
+
+
 def replay_range_reversal(
     archive: WatchSnapshot,
     decision_times: tuple[datetime, ...],
@@ -225,14 +262,7 @@ def replay_range_reversal(
             case unreachable_signal:
                 assert_never(unreachable_signal)
 
-    selected: list[tuple[Side, RangeReplayRow]] = []
-    last_end = None
-    for side, row in sorted(
-        completed, key=lambda item: (item[1].maturity_at, item[1].observable_at)
-    ):
-        if last_end is None or row.entry_open >= last_end:
-            selected.append((side, row))
-            last_end = row.maturity_at
+    selected = _select(completed)
 
     def summarize(side: Side) -> RangeReplaySide:
         all_rows = tuple(row for direction, row in completed if direction == side)
@@ -248,6 +278,133 @@ def replay_range_reversal(
         )
 
     return RangeReplay(
+        archive.symbol,
+        len(decision_times),
+        decisions["insufficient"],
+        decisions["none"],
+        summarize("long"),
+        summarize("short"),
+    )
+
+
+_RetestEnd = Literal["retest_pending", "expired", "invalidated", "ambiguous_retest"]
+
+
+def _retest(
+    reaction: _Signal, observations: dict[datetime, tuple[datetime, WatchCandle]]
+) -> tuple[datetime, WatchCandle] | _RetestEnd:
+    """Resolve only consecutive observed hours against the reaction's frozen range."""
+    lower, upper = reaction.lower, reaction.upper
+    for step in range(1, _RETEST_BARS + 1):
+        observation = observations.get(reaction.signal_open + step * _HOUR)
+        if observation is None:
+            return "retest_pending"
+        _, bar = observation
+        bottom, top = bar.low <= lower, bar.high >= upper
+        if bottom and top:
+            return "ambiguous_retest"
+        if not lower < bar.close < upper:
+            return "invalidated"
+        match reaction.side:
+            case "long":
+                adverse, touched = bar.low < reaction.stop, bottom
+            case "short":
+                adverse, touched = bar.high > reaction.stop, top
+            case unreachable:
+                assert_never(unreachable)
+        if adverse:
+            return "invalidated"
+        if touched and lower < bar.open < upper:
+            return observation
+    return "expired"
+
+
+def replay_range_retest(
+    archive: WatchSnapshot,
+    decision_times: tuple[datetime, ...],
+    costs: WatchCosts = DEFAULT_COSTS,
+) -> RangeRetestReplay:
+    """Replay a fixed three-hour BTC/ETH retest using only supplied observations.
+
+    Use the first stamp per scheduled closed hour. The oldest eligible reaction
+    owns a shared confirmation. Rows keep the reaction's signal_open and use the
+    confirmation's observable_at for entry. Outcome bars may run to archive cutoff.
+
+    ambiguous_retest_count is included in invalidated_count. Inherited invalid_count
+    and pending_count apply only after confirmation; confirmed_count counts all
+    scored candidates, including those that could not enter or mature.
+    """
+    if archive.asset not in ("BTC", "ETH"):
+        raise ContextContractError(field="range replay asset")
+    decisions: Counter[str] = Counter()
+    reactions: list[_Signal] = []
+    observations: dict[datetime, tuple[datetime, WatchCandle]] = {}
+    last_hour = None
+    for prefix in _watch_prefixes(archive, decision_times):
+        assert prefix.cutoff is not None and prefix.observable_at is not None
+        hour = _closed_hour_open(prefix.cutoff)
+        if hour == last_hour:
+            continue
+        last_hour = hour
+        bars = prefix.series[2].candles
+        if bars and bars[-1].open_time == hour:
+            observations[hour] = (prefix.observable_at, bars[-1])
+        match _signal(prefix):
+            case "insufficient" | "none" | "ambiguous" as skipped:
+                decisions[skipped] += 1
+            case _Signal() as reaction:
+                reactions.append(reaction)
+            case unreachable_signal:
+                assert_never(unreachable_signal)
+
+    counts: dict[Side, Counter[str]] = {"long": Counter(), "short": Counter()}
+    used_confirmations: set[datetime] = set()
+    completed: list[tuple[Side, RangeReplayRow]] = []
+    for reaction in reactions:
+        side = reaction.side
+        counts[side]["reaction"] += 1
+        match _retest(reaction, observations):
+            case "retest_pending" | "expired" | "invalidated" | "ambiguous_retest" as ended:
+                counts[side][ended] += 1
+            case (observable_at, bar):
+                if bar.open_time in used_confirmations:
+                    counts[side]["duplicate_confirmation"] += 1
+                    continue
+                used_confirmations.add(bar.open_time)
+                signal = replace(reaction, observable_at=observable_at)
+                match _score(signal, archive.series[2].candles, costs):
+                    case "invalid" | "pending" as unscored:
+                        counts[side][unscored] += 1
+                    case RangeReplayRow() as row:
+                        completed.append((side, row))
+                    case unreachable_score:
+                        assert_never(unreachable_score)
+            case unreachable_retest:
+                assert_never(unreachable_retest)
+
+    selected = _select(completed)
+
+    def summarize(side: Side) -> RangeRetestSide:
+        count = counts[side]
+        all_rows = tuple(row for direction, row in completed if direction == side)
+        kept = tuple(row for direction, row in selected if direction == side)
+        return RangeRetestSide(
+            ambiguous_count=decisions["ambiguous"],
+            invalid_count=count["invalid"],
+            pending_count=count["pending"],
+            completed=all_rows,
+            selected=kept,
+            completed_metrics=_metrics(all_rows),
+            selected_metrics=_metrics(kept),
+            reaction_count=count["reaction"],
+            retest_pending_count=count["retest_pending"],
+            expired_count=count["expired"],
+            invalidated_count=count["invalidated"] + count["ambiguous_retest"],
+            ambiguous_retest_count=count["ambiguous_retest"],
+            duplicate_confirmation_count=count["duplicate_confirmation"],
+        )
+
+    return RangeRetestReplay(
         archive.symbol,
         len(decision_times),
         decisions["insufficient"],
