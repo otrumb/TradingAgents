@@ -1,20 +1,18 @@
 from datetime import UTC
-from decimal import Decimal, localcontext
+from decimal import localcontext
 
+from tradingagents.dataflows.crypto_models import Metric
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
+from tradingagents.report_futures_mark import price_distance as _distance, render_mark_comparison
 from tradingagents.report_language import ReportLanguage, label
 
 
-def _distance(first: Decimal, second: Decimal) -> str:
-    with localcontext() as context:
-        context.prec = max(len(first.as_tuple().digits), len(second.as_tuple().digits)) + abs(
-            first.adjusted() - second.adjusted()
-        )
-        return format((first - second).copy_abs(), "f")
-
-
 def render_wait_scenarios(
-    snapshot: WatchSnapshot, watch: WatchDecision, language: ReportLanguage
+    snapshot: WatchSnapshot,
+    watch: WatchDecision,
+    language: ReportLanguage,
+    *,
+    mark: Metric | None = None,
 ) -> list[str]:
     """Render both sides after report validation has matched Watch to its snapshot."""
     lines = [
@@ -64,14 +62,151 @@ def render_wait_scenarios(
         + label(language, "Reference 1h close", "Giá đóng cửa 1h tham chiếu")
         + f": {latest.close:f} ({latest.close_time.astimezone(UTC).isoformat()})."
     )
+    lines.extend(render_mark_comparison(mark, (lower, upper), language))
+    inside = lower < latest.close < upper
+    both = latest.high >= upper and latest.low <= lower
+    observations = {}
+    for short, level, anchor in ((True, upper, latest.high), (False, lower, latest.low)):
+        touched = anchor >= level if short else anchor <= level
+        extreme = (
+            label(language, "candle high", "đỉnh nến")
+            if short
+            else label(language, "candle low", "đáy nến")
+        )
+        if both:
+            check = label(language, "both touched — ambiguous", "chạm cả hai biên — mơ hồ")
+        elif touched:
+            check = (
+                label(
+                    language,
+                    "touched this side and closed back inside",
+                    "chạm biên này và đóng lại bên trong",
+                )
+                if inside
+                else label(
+                    language,
+                    "touched this side; close has not returned inside",
+                    "đã chạm biên này; giá đóng cửa chưa trở lại bên trong",
+                )
+            )
+        else:
+            check = (
+                label(language, "resistance not touched", "Chưa chạm cản")
+                if short
+                else label(language, "support not touched", "Chưa chạm hỗ trợ")
+            )
+        check += f" — {extreme} {anchor:f}"
+        if not touched:
+            gap = (
+                label(language, "gap from high", "còn cách")
+                if short
+                else label(language, "gap from low", "còn cách")
+            )
+            check += f"; {gap} {_distance(anchor, level)}"
+        check += f"; {label(language, 'close', 'đóng cửa')} {latest.close:f}"
+        observations[short] = check
+        if not inside:
+            reference = (
+                label(language, "resistance", "kháng cự")
+                if short
+                else label(language, "support", "hỗ trợ")
+            )
+            lines.append(f"  - 1h {reference} {level:f}: {check}.")
+    if inside:
+        lines.append(
+            "- "
+            + label(
+                language,
+                "Range reactions — research only; nearest reference first (not a fixed order). "
+                "Lower support is not a Short entry; upper resistance is not a Long entry. "
+                "Only the latest finalized 1h candle is checked; earlier reactions and retests "
+                "are not tracked. No validated signal or assumed fill.",
+                "Phản ứng tại biên — chỉ nghiên cứu; mốc gần nhất trước (không phải thứ tự lệnh). "
+                "Hỗ trợ dưới không phải điểm vào Short; kháng cự trên không phải điểm vào Long. "
+                "Chỉ kiểm tra nến 1h đã đóng mới nhất; không theo dõi phản ứng trước hay retest. "
+                "Không phải tín hiệu đã kiểm chứng, không giả định khớp lệnh.",
+            )
+        )
+        for side, direction, level in sorted(
+            (("Short", "short", upper), ("Long", "long", lower)),
+            key=lambda item: abs(item[2] - latest.close),
+        ):
+            short = direction == "short"
+            touched = latest.high >= level if short else latest.low <= level
+            anchor = latest.high if short else latest.low
+            favorable = anchor > level if short else anchor < level
+            reference = (
+                label(language, "resistance", "kháng cự")
+                if short
+                else label(language, "support", "hỗ trợ")
+            )
+            with localcontext() as context:
+                context.prec = max(
+                    28, len(latest.close.as_tuple().digits) + len(level.as_tuple().digits)
+                )
+                percent = abs(level - latest.close) / latest.close * 100
+            lines.append(
+                f"  - {side} reaction / {reference}: {level:f}; {distance_label}: "
+                f"{_distance(latest.close, level)} (≈{percent:.4f}%); "
+                f"1d {watch.bias} ({watch.statuses[0]}), 4h {watch.setup} ({watch.statuses[1]})."
+            )
+            backdrop = (
+                label(language, "aligned", "cùng chiều")
+                if watch.bias == watch.setup == direction
+                and all(s == "ok" for s in watch.statuses[:2])
+                else label(
+                    language,
+                    "1d/4h not both aligned with this side",
+                    "1d/4h chưa cùng xác nhận chiều này",
+                )
+            )
+            lines.append(
+                f"    - {backdrop}; {label(language, 'Latest finalized 1h check', 'Kiểm tra nến 1h đã đóng mới nhất')}: {observations[short]}."
+            )
+            if touched and not both and favorable:
+                extreme = (
+                    label(language, "rejection candle high", "đỉnh nến từ chối")
+                    if short
+                    else label(language, "bounce candle low", "đáy nến bật lại")
+                )
+                risk = f"{anchor:f} ({extreme})"
+            else:
+                risk = label(
+                    language,
+                    "no distinct extreme beyond this level",
+                    "chưa có cực trị riêng ngoài biên này",
+                )
+            lines.append(
+                "    - "
+                + label(language, "Hypothetical risk anchor", "Mốc rủi ro giả định")
+                + f": {risk}; "
+                + label(
+                    language,
+                    "not a stop or actual entry.",
+                    "không phải dừng lỗ hay điểm vào thực tế.",
+                )
+            )
+            relation = ">" if short else "<"
+            lines.append(
+                "    - "
+                + label(
+                    language,
+                    f"Only after an unambiguous reaction: watch a retest near {level:f} "
+                    "from inside the range; the reaction must hold. Skip if price runs away. "
+                    f"Drop this scenario if 1h closes {relation} {level:f} and a retest holds outside.",
+                    f"Sau phản ứng rõ ràng, theo dõi giá kiểm tra lại gần {level:f} từ trong biên; "
+                    "chỉ cân nhắc nếu vùng vẫn giữ. Không đuổi giá nếu không quay lại. "
+                    f"Bỏ kịch bản nếu nến 1h đóng {relation} {level:f} rồi giữ được phía ngoài khi kiểm tra lại.",
+                )
+            )
     lines.append(
         "- "
         + label(
             language,
-            "Breakout prices are the exact rolling high/low of the prior 20 finalized 1h candles, "
+            "Structural breakout checks, not entries. Breakout prices are the exact rolling high/low of the prior 20 finalized 1h candles, "
             "excluding the reference candle. They are conditional planning prices, not next opens. "
             "A gap or touch does not imply a fill; no entry execution, stop, 2R target, or leverage.",
-            "Mức phá vỡ lấy đúng đỉnh/đáy cuốn chiếu của 20 nến 1h đã đóng trước nến tham chiếu. "
+            "Kiểm tra cấu trúc phá vỡ, không phải điểm vào. Mức phá vỡ lấy đúng đỉnh/đáy cuốn chiếu của 20 nến 1h đã đóng trước nến tham chiếu. "
             "Đây là giá lập kịch bản có điều kiện, không phải giá mở cửa kế tiếp. "
             "Nhảy giá hoặc chạm mức không đồng nghĩa với khớp lệnh; không vào lệnh, không đặt dừng lỗ, "
             "không có mục tiêu 2R hay đòn bẩy.",
@@ -168,42 +303,4 @@ def render_wait_scenarios(
             "có đỉnh hoặc đáy vượt hẳn mức phá vỡ của chiều đó.",
         )
     )
-    if lower < latest.close < upper:
-        lines.append(
-            "- "
-            + label(
-                language,
-                "Range/retest observations — research only, separate from breakout scenarios. "
-                "Close is inside the prior range. These are hypothetical areas to observe, "
-                "not signals or entry fills; no bounce or rejection has been established, "
-                "and no new Watch rule is implied.",
-                "Quan sát biên vùng giá/kiểm tra lại — chỉ nghiên cứu, tách biệt kịch bản phá vỡ. "
-                "Giá đóng cửa nằm trong vùng trước đó. Đây là vùng giả định để quan sát, "
-                "không phải tín hiệu hay giá khớp lệnh; chưa xác nhận bật lại hoặc bị từ chối giá, "
-                "không bổ sung quy tắc Watch.",
-            )
-        )
-        for side, direction, level, observation in (
-            (
-                "Long",
-                "long",
-                lower,
-                label(language, "Pullback observation", "Quan sát nhịp hồi về đáy"),
-            ),
-            (
-                "Short",
-                "short",
-                upper,
-                label(language, "Rebound observation", "Quan sát nhịp hồi lên đỉnh"),
-            ),
-        ):
-            countertrend = (
-                "; " + label(language, "countertrend vs 1d", "ngược chiều 1d")
-                if watch.bias != "neutral" and watch.bias != direction
-                else ""
-            )
-            lines.append(
-                f"  - {side}: {observation} {level:f}; "
-                f"{distance_label}: {_distance(latest.close, level)}{countertrend}."
-            )
     return lines

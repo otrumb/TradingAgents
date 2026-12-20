@@ -1,0 +1,235 @@
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from tests.test_futures_outlook import snapshot
+from tradingagents.dataflows.crypto_models import Asset, CryptoContext, Metric, SourceSnapshot
+from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
+from tradingagents.dataflows.crypto_watch_models import WATCH_SAFETY_LAG, WatchSnapshot
+from tradingagents.report_decision import decision_summary
+from tradingagents.report_language import ReportLanguage
+from tradingagents.reporting import write_report_tree
+
+
+def _snapshot(asset: Asset) -> WatchSnapshot:
+    source = snapshot(direction=0)
+    assert source.cutoff is not None
+    daily, four, hour = source.series
+    lower, upper, close, low, high = map(
+        Decimal,
+        ("46556.40", "47470.60", "46646.90", "46555.90", "46986.40")
+        if asset == "BTC"
+        else ("1530.02", "1589.99", "1549.56", "1546.57", "1562.34"),
+    )
+    prior = tuple(
+        candle.model_copy(
+            update={
+                "open": close,
+                "close": close,
+                "low": lower,
+                "high": upper,
+                "open_time": candle.open_time + timedelta(hours=1),
+                "close_time": candle.close_time + timedelta(hours=1),
+            }
+        )
+        for candle in hour.candles[:-1]
+    )
+    last = hour.candles[-1].model_copy(
+        update={
+            "open": close,
+            "close": close,
+            "low": low,
+            "high": high,
+            "open_time": hour.candles[-1].open_time + timedelta(hours=1),
+            "close_time": hour.candles[-1].close_time + timedelta(hours=1),
+        }
+    )
+    server = source.cutoff + timedelta(hours=1, minutes=21)
+    return WatchSnapshot(
+        asset=asset,
+        symbol=f"{asset}USDT",
+        as_of=None,
+        server_time=server,
+        cutoff=server - WATCH_SAFETY_LAG,
+        observable_at=server,
+        series=(daily, four, hour.model_copy(update={"candles": (*prior, last)})),
+    )
+
+
+def _context(source: WatchSnapshot) -> CryptoContext:
+    assert source.server_time is not None
+    observed = source.server_time + timedelta(seconds=1)
+    mark = Metric(
+        name="mark_price",
+        value=Decimal("46374.60000000" if source.asset == "BTC" else "1541.37641085"),
+        unit="USDT",
+        coverage=source.symbol,
+        observed_at=observed,
+        resolution="instant / last funding interval",
+    )
+    return CryptoContext(
+        asset=source.asset,
+        snapshots=(
+            SourceSnapshot(
+                source="binance",
+                venue="Binance USD-M Futures",
+                endpoint=f"https://fapi.binance.com/fapi/v1/premiumIndex?symbol={source.symbol}",
+                fetched_at=observed + timedelta(seconds=1),
+                observed_at=observed,
+                coverage=source.symbol,
+                resolution=mark.resolution,
+                metrics=(mark,),
+            ),
+        ),
+    )
+
+
+def _state(source: WatchSnapshot, context: CryptoContext | None) -> dict[str, str]:
+    watch = evaluate_watch(source)
+    assert watch.action == "wait"
+    return {
+        "asset_type": "crypto",
+        "company_of_interest": f"{source.asset}-USD",
+        "trade_date": "2024-05-01",
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+        "crypto_futures_watch_data": watch.model_dump_json(),
+        "crypto_context_data": context.model_dump_json() if context else "",
+        "crypto_report": "AI claims mark 99999 and a confirmed entry.",
+    }
+
+
+@pytest.mark.parametrize("language", ["en", "vi"])
+@pytest.mark.parametrize("asset", ["BTC", "ETH"])
+def test_later_mark_compares_both_boundaries_without_changing_report_authority(
+    tmp_path: Path, language: ReportLanguage, asset: Asset
+) -> None:
+    source = _snapshot(asset)
+    state = _state(source, _context(source))
+    baseline = decision_summary(_state(source, None), language)
+
+    write_report_tree(
+        state,
+        f"{asset}-USD",
+        tmp_path,
+        html=False,
+        settings={"output_language": "English" if language == "en" else "Vietnamese"},
+    )
+
+    report = (tmp_path / "0_summary/decision.md").read_text(encoding="utf-8")
+    prefix = "- Later mark:" if language == "en" else "- Mark sau nến đóng:"
+    (mark,) = [line for line in report.splitlines() if line.startswith(prefix)]
+    if asset == "BTC":
+        assert "46646.90" in report and "46555.90" in report
+        assert "46556.40 − 46374.60 = 181.80 USDT" in mark
+        assert "47470.60 − 46374.60 = 1096.00 USDT" in mark
+        assert ("below support" if language == "en" else "dưới hỗ trợ") in mark
+    else:
+        assert "1549.56" in report and "1546.57" in report
+        assert "1541.37641085 − 1530.02 = 11.35641085 USDT" in mark
+        assert "1589.99 − 1541.37641085 = 48.61358915 USDT" in mark
+        assert ("above support" if language == "en" else "trên hỗ trợ") in mark
+    assert f"Binance USD-M {asset}USDT, /fapi/v1/premiumIndex" in mark
+    assert "2024-05-01T01:21:01+00:00 UTC" in mark
+    assert (
+        "no candle confirmation" if language == "en" else "chưa có xác nhận bằng nến đóng"
+    ) in mark
+    assert ("not last trade price" if language == "en" else "không phải giá khớp lệnh") in mark
+    assert "99999" not in report
+    baseline_lines = [line for line in baseline.splitlines() if not line.startswith(prefix)]
+    report_lines = [line for line in report.splitlines() if not line.startswith(prefix)]
+    assert report_lines[-len(baseline_lines) :] == baseline_lines
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "absent",
+        "stale",
+        "future",
+        "unknown_time",
+        "before_close",
+        "equal_close",
+        "asset",
+        "endpoint",
+        "unknown_endpoint_policy",
+        "snapshot_symbol",
+        "metric_symbol",
+        "source",
+        "zero",
+        "missing_value",
+        "unit",
+        "historical",
+        "date",
+    ],
+)
+def test_ineligible_mark_is_unavailable_without_changing_watch(
+    fault: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _snapshot("BTC")
+    context = _context(source)
+    row = context.snapshots[0]
+    mark = row.metrics[0]
+    last = source.series[2].candles[-1]
+    match fault:
+        case "absent":
+            context = context.model_copy(update={"snapshots": ()})
+        case "stale":
+            row = row.model_copy(update={"fetched_at": row.fetched_at + timedelta(minutes=3)})
+        case "future":
+            mark = mark.model_copy(update={"observed_at": row.fetched_at + timedelta(seconds=1)})
+        case "unknown_time":
+            mark = mark.model_copy(update={"observed_at": None})
+        case "before_close" | "equal_close":
+            observed = last.close_time - timedelta(seconds=1 if fault == "before_close" else 0)
+            mark = mark.model_copy(update={"observed_at": observed})
+            row = row.model_copy(update={"fetched_at": observed + timedelta(seconds=2)})
+        case "asset":
+            context = context.model_copy(update={"asset": "ETH"})
+        case "endpoint":
+            row = row.model_copy(update={"endpoint": row.endpoint.replace("BTCUSDT", "ETHUSDT")})
+        case "unknown_endpoint_policy":
+            monkeypatch.setattr("tradingagents.report_futures_mark.endpoints", lambda *_: ())
+        case "snapshot_symbol":
+            row = row.model_copy(update={"coverage": "ETHUSDT"})
+        case "metric_symbol":
+            mark = mark.model_copy(update={"coverage": "ETHUSDT"})
+        case "source":
+            row = row.model_copy(update={"source": "deribit", "venue": "Deribit"})
+        case "zero":
+            mark = mark.model_copy(update={"value": Decimal(0)})
+        case "missing_value":
+            mark = mark.model_copy(update={"value": None})
+        case "unit":
+            mark = mark.model_copy(update={"unit": "USD"})
+        case "historical":
+            source = source.model_copy(update={"as_of": source.cutoff, "server_time": None})
+        case "date":
+            row = row.model_copy(update={"fetched_at": row.fetched_at + timedelta(days=1)})
+            assert mark.observed_at is not None
+            mark = mark.model_copy(update={"observed_at": mark.observed_at + timedelta(days=1)})
+    if fault != "absent":
+        context = context.model_copy(
+            update={"snapshots": (row.model_copy(update={"metrics": (mark,)}),)}
+        )
+    state = _state(source, context)
+
+    report = decision_summary(state)
+
+    assert report == decision_summary(_state(source, None))
+    assert "- Later mark: unavailable." in report
+    assert "Watch status (1d/4h/1h): ok/ok/ok" in report
+
+
+def test_fresh_mark_does_not_require_all_watch_timeframes_healthy() -> None:
+    source = _snapshot("BTC")
+    daily, four, hour = source.series
+    source = source.model_copy(
+        update={"series": (daily, four.model_copy(update={"candles": four.candles[:-3]}), hour)}
+    )
+
+    report = decision_summary(_state(source, _context(source)))
+
+    assert "Watch status (1d/4h/1h): ok/stale/ok" in report
+    assert "46556.40 − 46374.60 = 181.80 USDT" in report

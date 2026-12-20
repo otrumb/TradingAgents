@@ -1,11 +1,12 @@
 """Validate deterministic state and render its report summary."""
 
+from datetime import date
 from decimal import Decimal
 
 from tradingagents.agents.rating import run_rating
 from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.crypto_pattern_report import pattern_sources, validate_patterns
-from tradingagents.dataflows.crypto_models import ContextContractError
+from tradingagents.dataflows.crypto_models import ContextContractError, CryptoContext
 from tradingagents.dataflows.crypto_relative_models import RelativeBaselineSignal
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
@@ -18,6 +19,7 @@ from tradingagents.relative_run import (
     is_relative_run,
     relative_evidence,
 )
+from tradingagents.report_futures_mark import current_mark
 from tradingagents.report_futures_scenarios import render_wait_scenarios
 from tradingagents.report_language import ReportLanguage
 from tradingagents.report_summary_context import (
@@ -79,11 +81,18 @@ def decision_summary(
     relative_facts = (
         RelativeSummaryFacts.from_evidence(state, relative) if is_relative_run(state) else None
     )
-    scenarios = (
-        render_wait_scenarios(snapshot, watch, language)
-        if snapshot is not None and watch is not None and watch.action == "wait"
-        else []
-    )
+    scenarios = []
+    if snapshot is not None and watch is not None and watch.action == "wait":
+        mark = (
+            current_mark(
+                CryptoContext.model_validate_json(state["crypto_context_data"]),
+                snapshot,
+                date.fromisoformat(state["trade_date"]),
+            )
+            if state.get("crypto_context_data") and state.get("trade_date")
+            else None
+        )
+        scenarios = render_wait_scenarios(snapshot, watch, language, mark=mark)
     if language == "vi":
         relative_lines = (
             [
