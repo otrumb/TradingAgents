@@ -2,17 +2,25 @@ import json
 import re
 from html import unescape
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
 
 from tests.test_futures_outlook import payload, snapshot
+from tradingagents.agents.futures_outlook import (
+    OutlookFailureDetail,
+    OutlookGenerationDiagnostic,
+    create_futures_outlook,
+)
 from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.futures_outlook_models import (
     FuturesReferenceOutlook,
     unavailable_outlook,
 )
+from tradingagents.graph.futures_outlook import create_futures_outlook_node
 from tradingagents.reporting import write_report_tree
 
 
@@ -98,6 +106,63 @@ def test_absent_outlook_removes_stale_section_and_sidecar(tmp_path: Path) -> Non
     assert not (tmp_path / "evidence/crypto_futures_outlook.json").exists()
     for filename in ("complete_report.md", "complete_report.html"):
         assert "Futures Reference Outlook" not in (tmp_path / filename).read_text(encoding="utf-8")
+
+
+def test_generation_diagnostic_sidecar_is_sanitized_and_purged_on_reuse(tmp_path: Path) -> None:
+    state = state_for_outlook()
+    diagnostic = OutlookGenerationDiagnostic(
+        outcome="failed",
+        failures=(
+            OutlookFailureDetail(
+                stage="invocation",
+                exception_class="RuntimeError",
+                finish_reason="content_filter",
+            ),
+        ),
+    )
+    state["crypto_futures_outlook_diagnostic"] = diagnostic.model_dump_json()
+
+    write_report_tree(state, "BTC-USD", tmp_path)
+
+    path = tmp_path / "evidence/crypto_futures_outlook_diagnostic.json"
+    assert OutlookGenerationDiagnostic.model_validate_json(path.read_text()) == diagnostic
+    del state["crypto_futures_outlook_diagnostic"]
+    write_report_tree(state, "BTC-USD", tmp_path)
+    assert not path.exists()
+
+
+def test_stubbed_generation_persists_recovery_then_replaces_it_with_no_details(
+    tmp_path: Path,
+) -> None:
+    state = state_for_outlook()
+    state.pop("crypto_futures_outlook_data")
+    secret = "raw prompt api-key exception payload"
+    exception = RuntimeError(secret)
+    exception.completion = SimpleNamespace(
+        choices=[SimpleNamespace(finish_reason="length", message=secret)]
+    )
+    recovered_model = Mock()
+    recovered_model.with_structured_output.return_value = recovered_model
+    recovered_model.invoke.side_effect = [exception, payload(snapshot())]
+    clean_model = Mock()
+    clean_model.with_structured_output.return_value = clean_model
+    clean_model.invoke.return_value = payload(snapshot())
+
+    recovered = create_futures_outlook_node(create_futures_outlook(recovered_model))(state)
+    write_report_tree({**state, **recovered}, "BTC-USD", tmp_path)
+    recovered_sidecar = tmp_path / "evidence/crypto_futures_outlook_diagnostic.json"
+    assert (
+        OutlookGenerationDiagnostic.model_validate_json(recovered_sidecar.read_text()).outcome
+        == "recovered"
+    )
+    assert secret not in "".join(
+        path.read_text(encoding="utf-8") for path in tmp_path.rglob("*") if path.is_file()
+    )
+
+    clean = create_futures_outlook_node(create_futures_outlook(clean_model))(state)
+    write_report_tree({**state, **clean}, "BTC-USD", tmp_path)
+    diagnostic = OutlookGenerationDiagnostic.model_validate_json(recovered_sidecar.read_text())
+    assert (diagnostic.outcome, diagnostic.failures) == ("no_details", ())
 
 
 def test_appendix_prose_excluded_and_unsafe_outlook_prose_withheld(tmp_path: Path) -> None:

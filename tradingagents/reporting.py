@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+from tradingagents.agents.futures_outlook import OutlookGenerationDiagnostic
 from tradingagents.crypto_pattern_report import validate_patterns
 from tradingagents.crypto_report import project_crypto_prose, without_json_dumps
 from tradingagents.dataflows.crypto_derivatives_models import DerivativesHistory
@@ -194,10 +195,22 @@ def write_report_tree(
         ("crypto_futures_watch_data", "crypto_futures_watch_decision.json", WatchDecision),
         ("crypto_relative_evidence", "crypto_ethbtc_relative.json", RelativePriceContext),
         ("crypto_futures_outlook_data", "crypto_futures_outlook.json", FuturesReferenceOutlook),
+        (
+            "crypto_futures_outlook_diagnostic",
+            "crypto_futures_outlook_diagnostic.json",
+            OutlookGenerationDiagnostic,
+        ),
     ):
         evidence_path = save_path / "evidence" / filename
         raw = final_state.get(key)
-        if key == "crypto_futures_outlook_data" and final_state.get("asset_type") != "crypto":
+        if (
+            key
+            in {
+                "crypto_futures_outlook_data",
+                "crypto_futures_outlook_diagnostic",
+            }
+            and final_state.get("asset_type") != "crypto"
+        ):
             raw = None
         if raw:
             evidence = model.model_validate_json(raw)
