@@ -3,8 +3,20 @@ from decimal import localcontext
 
 from tradingagents.dataflows.crypto_models import Metric
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
-from tradingagents.report_futures_mark import price_distance as _distance, render_mark_comparison
+from tradingagents.report_futures_mark import (
+    price_distance as _distance,
+    price_side,
+    render_mark_comparison,
+)
 from tradingagents.report_language import ReportLanguage, label
+
+
+def scenario_heading(language: ReportLanguage) -> str:
+    return label(
+        language,
+        "#### Long / Short price scenarios — reference only",
+        "#### Kịch bản giá Long / Short — chỉ tham khảo",
+    )
 
 
 def render_wait_scenarios(
@@ -17,25 +29,13 @@ def render_wait_scenarios(
     """Render both sides after report validation has matched Watch to its snapshot."""
     lines = [
         "",
-        label(
-            language,
-            "#### Long / Short price scenarios — reference only",
-            "#### Kịch bản giá Long / Short — chỉ tham khảo",
-        ),
+        scenario_heading(language),
     ]
     unavailable = label(language, "unavailable", "chưa có dữ liệu")
     cutoff = watch.cutoff.astimezone(UTC).isoformat() if watch.cutoff is not None else unavailable
     lines.append(
         f"- {snapshot.symbol} · Binance {snapshot.market} ({snapshot.source}); "
         + label(language, f"Watch cutoff: {cutoff}.", f"Mốc chốt dữ liệu Watch: {cutoff}.")
-    )
-    lines.append(
-        "- "
-        + label(
-            language,
-            "Futures Watch remains WAIT. See 1d bias and 4h setup above.",
-            "Futures Watch vẫn là WAIT. Xem thiên hướng 1d và thiết lập 4h ở trên.",
-        )
     )
     if watch.statuses[2] != "ok":
         lines.append(
@@ -61,6 +61,14 @@ def render_wait_scenarios(
         "- "
         + label(language, "Reference 1h close", "Giá đóng cửa 1h tham chiếu")
         + f": {latest.close:f} ({latest.close_time.astimezone(UTC).isoformat()})."
+    )
+    lines.append(
+        "- "
+        + label(
+            language,
+            "Current rolling 1h levels: prior 20 finalized candles, excluding the reference candle.",
+            "Mốc 1h cuốn chiếu hiện tại: 20 nến đã đóng trước nến tham chiếu.",
+        )
     )
     lines.extend(render_mark_comparison(mark, (lower, upper), language))
     inside = lower < latest.close < upper
@@ -104,6 +112,7 @@ def render_wait_scenarios(
             )
             check += f"; {gap} {_distance(anchor, level)}"
         check += f"; {label(language, 'close', 'đóng cửa')} {latest.close:f}"
+        check += f" ({price_side(latest.close, level, language)})"
         observations[short] = check
         if not inside:
             reference = (
@@ -145,11 +154,6 @@ def render_wait_scenarios(
                     28, len(latest.close.as_tuple().digits) + len(level.as_tuple().digits)
                 )
                 percent = abs(level - latest.close) / latest.close * 100
-            lines.append(
-                f"  - {side} reaction / {reference}: {level:f}; {distance_label}: "
-                f"{_distance(latest.close, level)} (≈{percent:.4f}%); "
-                f"1d {watch.bias} ({watch.statuses[0]}), 4h {watch.setup} ({watch.statuses[1]})."
-            )
             backdrop = (
                 label(language, "aligned", "cùng chiều")
                 if watch.bias == watch.setup == direction
@@ -161,7 +165,10 @@ def render_wait_scenarios(
                 )
             )
             lines.append(
-                f"    - {backdrop}; {label(language, 'Latest finalized 1h check', 'Kiểm tra nến 1h đã đóng mới nhất')}: {observations[short]}."
+                f"  - {side} reaction / {reference}: {level:f}; {distance_label}: "
+                f"{_distance(latest.close, level)} (≈{percent:.4f}%); "
+                f"1d {watch.bias} ({watch.statuses[0]}), 4h {watch.setup} ({watch.statuses[1]}); "
+                f"{backdrop}; {label(language, 'Latest finalized 1h check', 'Kiểm tra nến 1h đã đóng mới nhất')}: {observations[short]}."
             )
             if touched and not both and favorable:
                 extreme = (
@@ -187,27 +194,22 @@ def render_wait_scenarios(
                 )
             )
             relation = ">" if short else "<"
-            lines.append(
-                "    - "
-                + label(
-                    language,
-                    f"Only after an unambiguous reaction: watch a retest near {level:f} "
-                    "from inside the range; the reaction must hold. Skip if price runs away. "
-                    f"Drop this scenario if 1h closes {relation} {level:f} and a retest holds outside.",
-                    f"Sau phản ứng rõ ràng, theo dõi giá kiểm tra lại gần {level:f} từ trong biên; "
-                    "chỉ cân nhắc nếu vùng vẫn giữ. Không đuổi giá nếu không quay lại. "
-                    f"Bỏ kịch bản nếu nến 1h đóng {relation} {level:f} rồi giữ được phía ngoài khi kiểm tra lại.",
-                )
+            lines[-1] += " " + label(
+                language,
+                f"Only after an unambiguous reaction: watch a retest near {level:f} "
+                "from inside the range; the reaction must hold. Skip if price runs away. "
+                f"Drop this scenario if 1h closes {relation} {level:f} and a retest holds outside.",
+                f"Sau phản ứng rõ ràng, theo dõi giá kiểm tra lại gần {level:f} từ trong biên; "
+                "chỉ cân nhắc nếu vùng vẫn giữ. Không đuổi giá nếu không quay lại. "
+                f"Bỏ kịch bản nếu nến 1h đóng {relation} {level:f} rồi giữ được phía ngoài khi kiểm tra lại.",
             )
     lines.append(
         "- "
         + label(
             language,
-            "Structural breakout checks, not entries. Breakout prices are the exact rolling high/low of the prior 20 finalized 1h candles, "
-            "excluding the reference candle. They are conditional planning prices, not next opens. "
+            "Structural breakout checks, not entries. Exact rolling high/low above; conditional prices, not next opens. "
             "A gap or touch does not imply a fill; no entry execution, stop, 2R target, or leverage.",
-            "Kiểm tra cấu trúc phá vỡ, không phải điểm vào. Mức phá vỡ lấy đúng đỉnh/đáy cuốn chiếu của 20 nến 1h đã đóng trước nến tham chiếu. "
-            "Đây là giá lập kịch bản có điều kiện, không phải giá mở cửa kế tiếp. "
+            "Kiểm tra cấu trúc phá vỡ, không phải điểm vào. Dùng đúng đỉnh/đáy cuốn chiếu ở trên; giá có điều kiện, không phải giá mở cửa kế tiếp. "
             "Nhảy giá hoặc chạm mức không đồng nghĩa với khớp lệnh; không vào lệnh, không đặt dừng lỗ, "
             "không có mục tiêu 2R hay đòn bẩy.",
         )
@@ -250,7 +252,8 @@ def render_wait_scenarios(
         lines.append(
             f"- {side} — "
             + label(language, "1h close", "giá đóng cửa 1h")
-            + f" {cross} {level:f} ({status}); {distance_label}: {_distance(latest.close, level)}; "
+            + f" {cross} {level:f} ({status}); "
+            + (f"{distance_label}: {_distance(latest.close, level)}; " if not inside else "")
             + label(
                 language,
                 "failed-breakout reference: later 1h close",

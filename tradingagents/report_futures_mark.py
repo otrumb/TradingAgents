@@ -63,14 +63,28 @@ def price_distance(first: Decimal, second: Decimal) -> str:
         return format((first - second).copy_abs(), "f")
 
 
+def price_side(price: Decimal, level: Decimal, language: ReportLanguage) -> str:
+    if price < level:
+        return label(language, "below", "dưới")
+    if price > level:
+        return label(language, "above", "trên")
+    return label(language, "equal to", "bằng")
+
+
 def render_mark_comparison(
-    mark: Metric | None, boundaries: tuple[Decimal, Decimal], language: ReportLanguage
+    mark: Metric | None,
+    boundaries: tuple[Decimal, Decimal],
+    language: ReportLanguage,
+    *,
+    frozen_levels: bool = False,
 ) -> list[str]:
+    heading = (
+        label(language, "Later mark vs old levels", "Mark sau nến đóng so với mốc cũ")
+        if frozen_levels
+        else label(language, "Later mark", "Mark sau nến đóng")
+    )
     if mark is None or mark.value is None or mark.observed_at is None:
-        return [
-            "- "
-            + label(language, "Later mark: unavailable.", "Mark sau nến đóng: chưa có dữ liệu.")
-        ]
+        return [f"- {heading}: {label(language, 'unavailable', 'chưa có dữ liệu')}."]
     whole, _, fraction = format(mark.value, "f").partition(".")
     price = Decimal(f"{whole}.{fraction.rstrip('0').ljust(2, '0')}")
     timestamp = mark.observed_at.astimezone(UTC).isoformat()
@@ -80,20 +94,13 @@ def render_mark_comparison(
         (label(language, "support", "hỗ trợ"), label(language, "resistance", "kháng cự")),
         strict=True,
     ):
-        if price < level:
-            relation = label(language, "below", "dưới")
-        elif price > level:
-            relation = label(language, "above", "trên")
-        else:
-            relation = label(language, "equal to", "bằng")
+        relation = price_side(price, level, language)
         high, low = max(price, level), min(price, level)
         comparisons.append(
             f"{relation} {reference} {level:f} ({high:f} − {low:f} = {price_distance(price, level)} USDT)"
         )
     return [
-        "- "
-        + label(language, "Later mark", "Mark sau nến đóng")
-        + f": {price:f} USDT (Binance USD-M {mark.coverage}, /fapi/v1/premiumIndex; {timestamp} UTC); "
+        f"- {heading}: {price:f} USDT (Binance USD-M {mark.coverage}, /fapi/v1/premiumIndex; {timestamp} UTC); "
         + "; ".join(comparisons)
         + ". "
         + label(
