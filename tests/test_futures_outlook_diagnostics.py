@@ -3,10 +3,16 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from pydantic import BaseModel, ValidationError
 
 from tests.test_futures_outlook import payload, snapshot
-from tradingagents.agents.futures_outlook import create_futures_outlook, generate_futures_outlook
+from tradingagents.agents.futures_outlook import (
+    OutlookGenerationDiagnostic,
+    create_futures_outlook,
+    generate_futures_outlook,
+)
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
+from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 
 SECRET = "prompt raw-output api-key credential exception-secret"
 
@@ -162,3 +168,80 @@ def test_only_available_allowlisted_finish_reason_is_logged(finish_reason, caplo
         else:
             assert "finish_reason" not in record.getMessage()
     assert SECRET not in repr([record.__dict__ for record in caplog.records])
+
+
+def test_unrelated_pydantic_validation_error_does_not_attribute_outlook_path(caplog):
+    class ProviderResponse(BaseModel):
+        rationale: int
+
+    source = snapshot()
+    state = {
+        "crypto_futures_watch_data": evaluate_watch(source).model_dump_json(),
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+    }
+    model = Mock()
+    model.with_structured_output.return_value = model
+    model.invoke.side_effect = lambda _: ProviderResponse.model_validate({"rationale": SECRET})
+
+    result = create_futures_outlook(model)(state)
+
+    assert result.diagnostic.outcome == "failed"
+    assert len(result.diagnostic.failures) == 2
+    assert all(not failure.validation_issues for failure in result.diagnostic.failures)
+    assert SECRET not in result.diagnostic.model_dump_json()
+    assert SECRET not in repr([record.__dict__ for record in caplog.records])
+
+
+def test_model_level_validation_error_recovers_on_existing_retry():
+    source = snapshot()
+    state = {
+        "crypto_futures_watch_data": evaluate_watch(source).model_dump_json(),
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+    }
+    invalid = payload(source)
+    invalid["status"] = "unavailable"
+    with pytest.raises(ValidationError) as failure:
+        FuturesReferenceOutlook.model_validate(invalid)
+    model = Mock()
+    model.with_structured_output.return_value = model
+    model.invoke.side_effect = [failure.value, payload(source)]
+
+    result = create_futures_outlook(model)(state)
+
+    assert result.outlook.status == "available"
+    assert result.diagnostic.outcome == "recovered"
+    assert [
+        (issue.path, issue.code) for issue in result.diagnostic.failures[0].validation_issues
+    ] == [("$", "value_error")]
+
+
+@pytest.mark.parametrize("key", ["path", "code"])
+def test_diagnostic_rejects_untrusted_validation_metadata(key: str):
+    issue = {"path": "rationale", "code": "missing"}
+    issue[key] = SECRET
+    with pytest.raises(ValidationError) as exc:
+        OutlookGenerationDiagnostic.model_validate(
+            {
+                "outcome": "failed",
+                "failures": [
+                    {
+                        "stage": "invocation",
+                        "exception_class": "ValidationError",
+                        "validation_issues": [issue],
+                    }
+                ],
+            }
+        )
+    assert SECRET not in str(exc.value)
+
+
+def test_legacy_diagnostic_round_trips_without_new_fields():
+    legacy = {
+        "outcome": "failed",
+        "failures": [
+            {"stage": "invocation", "exception_class": "ValidationError", "finish_reason": None},
+            {"stage": "empty_result", "exception_class": "ValueError", "finish_reason": None},
+        ],
+    }
+    diagnostic = OutlookGenerationDiagnostic.model_validate(legacy)
+    assert diagnostic.model_dump(mode="json") == legacy

@@ -165,6 +165,60 @@ def test_stubbed_generation_persists_recovery_then_replaces_it_with_no_details(
     assert (diagnostic.outcome, diagnostic.failures) == ("no_details", ())
 
 
+@pytest.mark.parametrize("stage", ["invocation", "validation"])
+def test_schema_validation_diagnostic_persists_only_safe_metadata(
+    tmp_path: Path, stage: str, caplog
+):
+    state = state_for_outlook()
+    state.pop("crypto_futures_outlook_data")
+    secret = "sk-test-private-payload"
+    response = payload(snapshot())
+    del response["primary_scenario"]
+    response["strengthening"][0]["observed"] = secret
+    response["strengthening"][0][secret] = secret
+    response["provenance"]["asset"] = secret
+    model = Mock()
+    model.with_structured_output.return_value = model
+    if stage == "invocation":
+        model.invoke.side_effect = lambda _: FuturesReferenceOutlook.model_validate(response)
+    else:
+        model.invoke.return_value = response
+
+    update = create_futures_outlook_node(create_futures_outlook(model))(state)
+    write_report_tree({**state, **update}, "BTC-USD", tmp_path)
+
+    sidecar = tmp_path / "evidence/crypto_futures_outlook_diagnostic.json"
+    diagnostic = json.loads(sidecar.read_text(encoding="utf-8"))
+    expected_issues = [
+        {"path": "primary_scenario", "code": "missing"},
+        {"path": "strengthening[].observed", "code": "decimal_parsing"},
+        {"path": None, "code": "extra_forbidden"},
+    ]
+    count = 2 if stage == "invocation" else 1
+    assert diagnostic == {
+        "outcome": "failed",
+        "failures": [
+            {
+                "stage": stage,
+                "exception_class": "ValidationError",
+                "finish_reason": None,
+                "validation_issues": expected_issues,
+            }
+        ]
+        * count,
+    }
+    assert model.invoke.call_count == count
+    assert FuturesReferenceOutlook.model_validate_json(
+        update["crypto_futures_outlook_data"]
+    ).unavailable_reason == ("generation_failed" if stage == "invocation" else "validation_failed")
+    assert "strengthening[].observed:decimal_parsing" in caplog.text
+    assert secret not in repr([record.__dict__ for record in caplog.records])
+    assert secret not in repr(update)
+    assert secret not in "".join(
+        path.read_text(encoding="utf-8") for path in tmp_path.rglob("*") if path.is_file()
+    )
+
+
 def test_appendix_prose_excluded_and_unsafe_outlook_prose_withheld(tmp_path: Path) -> None:
     state = state_for_outlook()
     prose = "Buy BTC now; entry 90000, stop 80000, target 100000."

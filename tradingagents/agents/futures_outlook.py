@@ -5,8 +5,21 @@ import re
 from collections.abc import Callable
 from typing import Literal, Protocol, assert_never
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    model_serializer,
+)
 
+from tradingagents.agents.outlook_validation_diagnostics import (
+    MAX_VALIDATION_ISSUES,
+    OutlookValidationIssue,
+    outlook_validation_issues,
+)
 from tradingagents.agents.state import AgentState
 from tradingagents.agents.structured import (
     NO_EXTERNAL_TOOLS,
@@ -53,15 +66,25 @@ _EXCEPTION_CLASS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 
 
 class OutlookFailureDetail(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     stage: OutlookFailureStage
     exception_class: str = Field(min_length=1, max_length=64, pattern=_EXCEPTION_CLASS.pattern)
     finish_reason: OutlookFinishReason | None = None
+    validation_issues: tuple[OutlookValidationIssue, ...] = Field(
+        default=(), max_length=MAX_VALIDATION_ISSUES
+    )
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> JsonValue:
+        data = handler(self)
+        if not self.validation_issues:
+            data.pop("validation_issues", None)
+        return data
 
 
 class OutlookGenerationDiagnostic(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     outcome: OutlookDiagnosticOutcome
     failures: tuple[OutlookFailureDetail, ...] = Field(max_length=2)
@@ -87,25 +110,29 @@ def _outlook_failure_detail(stage: str, exc: Exception) -> OutlookFailureDetail:
             exception_class if _EXCEPTION_CLASS.fullmatch(exception_class) else "Exception"
         ),
         finish_reason=reason if isinstance(reason, str) and reason in _FINISH_REASONS else None,
+        validation_issues=(
+            outlook_validation_issues(exc) if stage in {"invocation", "validation"} else ()
+        ),
     )
 
 
 def log_outlook_failure(stage: str, exc: Exception) -> None:
     """Log only failure identity and allowlisted metadata already on the exception."""
-    detail = _outlook_failure_detail(stage, exc)
-    if detail.finish_reason is not None:
-        logger.warning(
-            "Futures Reference Outlook: failure stage=%s exception_class=%s finish_reason=%s",
-            detail.stage,
-            detail.exception_class,
-            detail.finish_reason,
+    _log_failure_detail(_outlook_failure_detail(stage, exc))
+
+
+def _log_failure_detail(detail: OutlookFailureDetail) -> None:
+    suffix = f" finish_reason={detail.finish_reason}" if detail.finish_reason is not None else ""
+    if detail.validation_issues:
+        suffix += " validation_issues=" + ",".join(
+            f"{issue.path or '<unknown>'}:{issue.code}" for issue in detail.validation_issues
         )
-    else:
-        logger.warning(
-            "Futures Reference Outlook: failure stage=%s exception_class=%s",
-            detail.stage,
-            detail.exception_class,
-        )
+    logger.warning(
+        "Futures Reference Outlook: failure stage=%s exception_class=%s%s",
+        detail.stage,
+        detail.exception_class,
+        suffix,
+    )
 
 
 class StructuredOutlookModel(Protocol):
@@ -129,8 +156,9 @@ def create_futures_outlook(
         failures: list[OutlookFailureDetail] = []
 
         def record_failure(stage: str, exc: Exception) -> None:
-            failures.append(_outlook_failure_detail(stage, exc))
-            log_outlook_failure(stage, exc)
+            detail = _outlook_failure_detail(stage, exc)
+            failures.append(detail)
+            _log_failure_detail(detail)
 
         try:
             decision = WatchDecision.model_validate_json(state.get("crypto_futures_watch_data", ""))
