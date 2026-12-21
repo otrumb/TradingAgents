@@ -1,21 +1,26 @@
 """Allowlisted typed projections for consolidated reports."""
 
+from datetime import date
+
 from tradingagents.crypto_pattern_report import (
     render_legacy_patterns,
     render_patterns,
     validate_patterns,
 )
 from tradingagents.crypto_report import render_public_evidence
-from tradingagents.dataflows.crypto_models import SourceFailure
+from tradingagents.dataflows.crypto_models import CryptoContext, SourceFailure
 from tradingagents.dataflows.crypto_pattern_legacy import LegacyPatternEvidence
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
+from tradingagents.dataflows.crypto_watch_models import WatchSnapshot
 from tradingagents.report_decision import decision_summary
+from tradingagents.report_futures_mark import current_mark
 from tradingagents.report_futures_outlook import render_outlook, validated_outlook
+from tradingagents.report_futures_scenarios import scenario_heading
 from tradingagents.report_language import ReportLanguage, label, localized_labels
 from tradingagents.report_measurements import ReportContext
+from tradingagents.report_prior_levels import render_prior_levels
 from tradingagents.report_summary_context import (
     baseline_summary,
-    prior_level_summary,
     saved_comparison_summary,
 )
 
@@ -41,12 +46,39 @@ def structured_parts(
     outlook = validated_outlook(state)
     summary = decision_summary(state, language, outlook=outlook)
     if summary and state.get("asset_type") == "crypto":
+        observation = context.prior_level_observation if context is not None else None
+        snapshot = (
+            WatchSnapshot.model_validate_json(state["crypto_futures_watch_evidence"])
+            if observation is not None
+            and observation.status == "available"
+            and state.get("crypto_futures_watch_evidence")
+            else None
+        )
+        mark = (
+            current_mark(
+                CryptoContext.model_validate_json(state["crypto_context_data"]),
+                snapshot,
+                date.fromisoformat(state["trade_date"]),
+            )
+            if snapshot is not None and state.get("crypto_context_data") and state.get("trade_date")
+            else None
+        )
+        prior_levels = render_prior_levels(
+            observation,
+            language,
+            snapshot.series[2].candles if snapshot is not None else (),
+            mark=mark,
+        )
+        before, heading, after = summary.partition("\n" + scenario_heading(language) + "\n")
+        summary = (
+            before + heading + prior_levels + "\n" + after
+            if heading and observation is not None and observation.status == "available"
+            else prior_levels + "\n" + summary
+        )
         summary = (
             baseline_summary(context, language)
             + "\n"
             + saved_comparison_summary(context, language)
-            + "\n"
-            + prior_level_summary(context, language)
             + "\n"
             + summary
         )

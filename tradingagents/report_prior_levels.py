@@ -1,11 +1,13 @@
-from datetime import UTC
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Literal
 
 from pydantic import AwareDatetime
 
-from tradingagents.dataflows.crypto_models import FrozenModel
+from tradingagents.dataflows.crypto_models import FrozenModel, Metric
 from tradingagents.dataflows.crypto_watch_models import DURATIONS, WatchCandle, WatchSnapshot
+from tradingagents.report_futures_mark import price_side, render_mark_comparison
+from tradingagents.report_language import ReportLanguage, label
 
 
 class OldBoundaryEvidence(FrozenModel):
@@ -60,14 +62,7 @@ def observe_prior_levels(
     reference = prior_hourly[-1]
     observations = tuple(c for c in current_hourly if c.open_time > reference.open_time)
     expected_start = reference.open_time + DURATIONS["1h"]
-    if (
-        not observations
-        or observations[0].open_time != expected_start
-        or any(
-            current_bar.open_time != previous.open_time + DURATIONS["1h"]
-            for previous, current_bar in zip(observations, observations[1:], strict=False)
-        )
-    ):
+    if not _contiguous_from(observations, expected_start):
         return PriorLevelObservation(
             status="unavailable",
             reason="non_contiguous_1h_history",
@@ -87,6 +82,12 @@ def observe_prior_levels(
         observation_end=observations[-1].close_time,
         support=_boundary("support", lower, lower, upper, observations),
         resistance=_boundary("resistance", upper, lower, upper, observations),
+    )
+
+
+def _contiguous_from(bars: tuple[WatchCandle, ...], start: datetime) -> bool:
+    return bool(bars) and all(
+        bar.open_time == start + index * DURATIONS["1h"] for index, bar in enumerate(bars)
     )
 
 
@@ -134,3 +135,135 @@ def _boundary(
         return_time=returned.close_time.astimezone(UTC) if returned is not None else None,
         return_close=returned.close if returned is not None else None,
     )
+
+
+def render_prior_levels(
+    observation: PriorLevelObservation | None,
+    language: ReportLanguage,
+    candles: tuple[WatchCandle, ...],
+    *,
+    mark: Metric | None = None,
+) -> str:
+    heading = label(language, "Earlier saved 1h levels", "Mốc 1h từ báo cáo đã lưu trước")
+    unavailable = label(language, "unavailable", "chưa có dữ liệu")
+    disclaimer = label(
+        language,
+        "Retest lifecycle: not assessed; no order, entry, fill, stop, target, or signal inferred.",
+        "Chưa đánh giá retest; không suy ra lệnh, điểm vào, khớp lệnh, dừng lỗ, mục tiêu hay tín hiệu.",
+    )
+    if observation is None:
+        return f"- {heading}: {unavailable}. {disclaimer}"
+    if observation.status == "unavailable":
+        return f"- {heading}: {unavailable} ({observation.reason}). {disclaimer}"
+    assert observation.source_cutoff is not None
+    assert observation.source_window_start is not None
+    assert observation.source_window_end is not None
+    assert observation.observation_start is not None
+    assert observation.observation_end is not None
+    assert observation.support is not None and observation.resistance is not None
+    frozen = label(language, "fixed 20h window", "cửa sổ 20h cố định")
+    intervening = label(language, "intervening finalized 1h bars", "nến 1h đã đóng giữa hai mốc")
+    cutoff = label(language, "source cutoff", "mốc chốt dữ liệu nguồn")
+    latest_heading = label(language, "Latest finalized 1h close", "Giá đóng cửa 1h mới nhất")
+    lines = [
+        f"- {heading}: {cutoff}={observation.source_cutoff.astimezone(UTC).isoformat()} (UTC); "
+        f"{frozen}={observation.source_window_start.astimezone(UTC).isoformat()}.."
+        f"{observation.source_window_end.astimezone(UTC).isoformat()}; "
+        f"{intervening}={observation.observation_start.astimezone(UTC).isoformat()}.."
+        f"{observation.observation_end.astimezone(UTC).isoformat()}.",
+        "  - "
+        + label(
+            language,
+            "Frozen, not rolling; nearest to finalized close first. Counts use validated intervening bars only.",
+            "Mốc cố định, không cuốn chiếu; mốc gần giá đóng cửa trước. Chỉ đếm nến giữa hai mốc đã xác thực.",
+        ),
+    ]
+    bars = tuple(bar for bar in candles if bar.open_time >= observation.observation_start)
+    latest = (
+        bars[-1]
+        if _contiguous_from(bars, observation.observation_start)
+        and bars[-1].close_time == observation.observation_end
+        else None
+    )
+    lines.append(
+        f"  - {latest_heading}: {latest.close:f} USDT ({latest.close_time.astimezone(UTC).isoformat()})."
+        if latest is not None
+        else f"  - {latest_heading}: {unavailable}."
+    )
+    boundaries = [observation.support, observation.resistance]
+    if latest is not None:
+        current_close = latest.close
+        boundaries.sort(key=lambda boundary: abs(current_close - boundary.level))
+    lines.extend(
+        "  " + line
+        for line in render_mark_comparison(
+            mark if latest is not None else None,
+            (observation.support.level, observation.resistance.level),
+            language,
+            frozen_levels=True,
+        )
+    )
+    for boundary in boundaries:
+        reference = (
+            label(language, "Old 1h support", "Hỗ trợ 1h cũ")
+            if boundary.side == "support"
+            else label(language, "Old 1h resistance", "Kháng cự 1h cũ")
+        )
+        evidence = f"{label(language, 'historical status', 'trạng thái lịch sử')}={boundary.status}"
+        details = ""
+        if boundary.touch_time is not None:
+            details = (
+                f"{label(language, 'first touch close time', 'giờ đóng nến chạm đầu tiên')}="
+                f"{boundary.touch_time.astimezone(UTC).isoformat()}"
+                f"; {label(language, 'extreme', 'cực trị')}={boundary.touch_extreme}"
+                f"; {label(language, 'close', 'giá đóng')}={boundary.touch_close}"
+            )
+        if boundary.return_time is not None:
+            details += (
+                f"; {label(language, 'first inside close time', 'giờ đóng nến đầu tiên trở vào biên')}="
+                f"{boundary.return_time.astimezone(UTC).isoformat()}"
+                f"; {label(language, 'close', 'giá đóng')}={boundary.return_close}"
+            )
+        side_label = label(
+            language, "latest close vs this level", "giá đóng mới nhất so với mốc này"
+        )
+        streak_label = label(
+            language, "consecutive closes on latest side", "số nến đóng liên tiếp cùng phía"
+        )
+        if latest is None:
+            current = f"{side_label}: {unavailable}; {streak_label}: {unavailable}"
+        else:
+            level = boundary.level
+            side = price_side(latest.close, level, language)
+            comparison = latest.close.compare(level)
+            streak = 0
+            for bar in reversed(bars):
+                if bar.close.compare(level) != comparison:
+                    break
+                streak += 1
+            current = f"{side_label}: {side}; {streak_label}: {streak}"
+        if latest is None:
+            assessment = unavailable
+        elif boundary.side == "support" and (
+            latest.close < boundary.level
+            or (mark is not None and mark.value is not None and mark.value < boundary.level)
+        ):
+            assessment = label(
+                language,
+                "if price approaches from below, watch for a possible reclaim/rejection; compare the next 1h close with this level",
+                "nếu giá tiếp cận từ dưới, quan sát khả năng lấy lại mốc hoặc bị từ chối; đối chiếu nến 1h đóng tiếp theo với mốc",
+            )
+        else:
+            assessment = label(
+                language,
+                "if price approaches this level again, observe a later 1h close relative to it",
+                "nếu giá lại tiếp cận mốc này, quan sát giá đóng cửa 1h sau đó so với mốc",
+            )
+        lines.append(
+            f"  - {reference} {boundary.level:f}: {evidence}; {current}. "
+            f"{label(language, 'Next assessment', 'Đánh giá tiếp theo')}: {assessment}."
+        )
+        if details:
+            lines.append(f"    - {details}.")
+    lines.append(f"  - {disclaimer}")
+    return "\n".join(lines)

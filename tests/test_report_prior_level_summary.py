@@ -1,0 +1,138 @@
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from tests.test_report_futures_mark import _context, _snapshot, _state
+from tradingagents.dataflows.crypto_watch_models import WATCH_SAFETY_LAG, WatchCandle, WatchSnapshot
+from tradingagents.forecast_journal import run_facts
+from tradingagents.memory import TradingMemoryLog
+from tradingagents.report_composition import structured_parts
+from tradingagents.report_decision import decision_summary
+from tradingagents.report_futures_scenarios import scenario_heading
+from tradingagents.report_language import ReportLanguage
+from tradingagents.report_measurements import report_context
+from tradingagents.report_runs import ReportRunMetadata
+
+
+@pytest.mark.parametrize(
+    ("language", "closes", "mark_price", "gap", "latest_side", "count", "distance"),
+    [
+        ("en", ("46147.10", "45968.20"), "45935.37714393", False, "below", 1, "146.72285607"),
+        ("vi", ("46147.10", "45968.20"), "45935.37714393", False, "dưới", 1, "146.72285607"),
+        ("en", ("45968.20", "46082.10"), "46082.10", False, "equal to", 1, "0.00"),
+        ("en", ("46480.00",) * 4, "46429.77667391", False, "below", 4, "126.62332609"),
+        ("en", ("45968.20",), None, False, "below", 1, None),
+        ("vi", ("45968.20",), None, False, "dưới", 1, None),
+        ("en", ("46147.10", "45968.20"), "45935.37714393", True, None, None, None),
+        ("en", (), None, False, None, None, None),
+    ],
+)
+def test_frozen_level_summary_uses_current_close_streak_and_eligible_mark(
+    tmp_path: Path,
+    language: ReportLanguage,
+    closes: tuple[str, ...],
+    mark_price: str | None,
+    gap: bool,
+    latest_side: str | None,
+    count: int | None,
+    distance: str | None,
+) -> None:
+    source = _snapshot("BTC")
+    hourly = source.series[2]
+    old_support = "46556.40" if count == 4 else "46082.10"
+    source_level = hourly.candles[-2].model_copy(update={"low": Decimal(old_support)})
+    history = (*hourly.candles[:-2], source_level, hourly.candles[-1])
+    prior = source.model_copy(
+        update={"series": (*source.series[:2], hourly.model_copy(update={"candles": history}))}
+    )
+    last = history[-1]
+    bars = tuple(
+        WatchCandle(
+            interval="1h",
+            open_time=last.open_time + timedelta(hours=index + int(gap and index > 1)),
+            close_time=last.close_time + timedelta(hours=index + int(gap and index > 1)),
+            open=Decimal(close),
+            high=Decimal("46500"),
+            low=Decimal("45677.20"),
+            close=Decimal(close),
+            volume=Decimal(20),
+        )
+        for index, close in enumerate(closes, start=1)
+    )
+    server = (bars or history)[-1].close_time + timedelta(minutes=30)
+    current = WatchSnapshot(
+        asset=source.asset,
+        symbol=source.symbol,
+        as_of=None,
+        server_time=server,
+        cutoff=server - WATCH_SAFETY_LAG,
+        observable_at=server,
+        series=(*source.series[:2], hourly.model_copy(update={"candles": (*history, *bars)})),
+    )
+    crypto = None
+    if mark_price is not None:
+        crypto = _context(current)
+        row = crypto.snapshots[0]
+        metric = row.metrics[0].model_copy(update={"value": Decimal(mark_price)})
+        crypto = crypto.model_copy(
+            update={"snapshots": (row.model_copy(update={"metrics": (metric,)}),)}
+        )
+    state = _state(current, crypto)
+    saved = ReportRunMetadata(
+        schema_version=1,
+        ticker="BTC-USD",
+        trade_date=date(2024, 5, 1),
+        created_at=datetime(2024, 5, 1, 1, 22, tzinfo=UTC),
+        snapshot=run_facts(_state(prior, None))[0],
+    )
+    journal = TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")})
+    context = report_context(journal, state, saved_run=saved, prior_watch=prior)
+    assert context is not None
+    baseline = decision_summary(state, language)
+
+    summary = structured_parts(state, language, context=context)[0][2][0][2]
+
+    if latest_side is None:
+        assert summary.endswith(baseline)
+        old = summary[: -len(baseline)]
+        assert "non_contiguous_1h_history" in old
+        assert old_support not in old
+        assert "45935.37714393" not in old
+        return
+    heading = scenario_heading(language) + "\n"
+    before, rolling = baseline.split(heading, 1)
+    prefix, reference = summary.split(heading, 1)
+    assert prefix.endswith(before)
+    assert reference.endswith(rolling)
+    old = reference[: -len(rolling)]
+    support = next(line for line in old.splitlines() if f"{old_support}:" in line)
+    assert latest_side in support
+    assert f": {count}." in support.split(latest_side, 1)[1]
+    resistance = next(line for line in old.splitlines() if "47470.60:" in line)
+    assert ("dưới" if language == "vi" else "below") in resistance
+    assert f": {len(closes)}." in resistance
+    assert closes[-1] in old and bars[-1].close_time.astimezone(UTC).isoformat() in old
+    if closes[0] == "46147.10":
+        assert "touched_returned" in support
+        assert "46147.10" in old.split(support, 1)[1].split("47470.60:", 1)[0]
+        assert ("trên hỗ trợ" if language == "vi" else "above support") + " 45677.20" in baseline
+        assert ("trên" if language == "vi" else "above") in next(
+            line for line in rolling.splitlines() if "Long reaction /" in line
+        )
+    possible_reclaim = (
+        "lấy lại mốc hoặc bị từ chối" if language == "vi" else "possible reclaim/rejection"
+    )
+    assert (possible_reclaim in support) == (latest_side in ("below", "dưới"))
+    if distance is None:
+        assert (
+            "Mark sau nến đóng so với mốc cũ: chưa có dữ liệu"
+            if language == "vi"
+            else "Later mark vs old levels: unavailable"
+        ) in old
+    else:
+        mark = next(line for line in old.splitlines() if f"= {distance} USDT" in line)
+        level_name = "hỗ trợ" if language == "vi" else "support"
+        assert f"{latest_side} {level_name} {old_support}" in mark
+        assert mark_price is not None and mark_price in mark
