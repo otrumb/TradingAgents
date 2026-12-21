@@ -12,7 +12,11 @@ from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchRequest, WatchSnapshot
 from tradingagents.dataflows.symbols import crypto_base
 from tradingagents.portfolio import PortfolioContext
-from tradingagents.portfolio_runtime import enrich_portfolio, render_runtime_valuation
+from tradingagents.portfolio_runtime import (
+    SpotValuationEvidence,
+    enrich_portfolio,
+    render_runtime_valuation,
+)
 from tradingagents.spot_decision import calculate_spot_allocation
 
 
@@ -35,6 +39,16 @@ def initialize_decisions(
     state["spot_allocation_data"] = calculate_spot_allocation(
         valuation.portfolio if valuation is not None else None, ticker
     ).model_dump_json()
+    if valuation is not None and state["asset_type"] == "crypto":
+        marks = {
+            position.mark_price
+            for position in valuation.portfolio.positions_in(ticker)
+            if position.quantity != 0
+        }
+        state["spot_valuation_evidence"] = SpotValuationEvidence(
+            marks_complete=None not in marks and len(marks) <= 1,
+            currency=valuation.portfolio.currency,
+        ).model_dump_json()
     analyzed = crypto_base(ticker) if state["asset_type"] == "crypto" else None
     if analyzed in {"BTC", "ETH", "SOL"}:
         run_date = date.fromisoformat(state["trade_date"])

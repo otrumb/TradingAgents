@@ -4,6 +4,8 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Final
 
+from pydantic import Field
+
 from tradingagents.dataflows.crypto_models import Asset, FrozenModel, SourceFailure
 from tradingagents.dataflows.crypto_spot_models import IntradayPrice, SpotPriceContext
 from tradingagents.dataflows.symbols import crypto_base
@@ -17,6 +19,13 @@ class RuntimeValuation(FrozenModel):
     marks: tuple[IntradayPrice, ...] = ()
     failures: tuple[SourceFailure, ...] = ()
     value_source: str
+
+
+class SpotValuationEvidence(FrozenModel):
+    """Report-only provenance; completeness ignores zero-quantity legs."""
+
+    marks_complete: bool = Field(strict=True)
+    currency: str | None
 
 
 def enrich_portfolio(
