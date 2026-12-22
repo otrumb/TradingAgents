@@ -1,24 +1,26 @@
 """Effectful structured-only Futures reference outlook generation boundary."""
 
 import logging
-import re
 from collections.abc import Callable
-from typing import Literal, Protocol, assert_never
+from typing import assert_never
 
+from langchain_core.messages import AIMessage
 from pydantic import (
     BaseModel,
     ConfigDict,
-    Field,
-    JsonValue,
-    SerializerFunctionWrapHandler,
     ValidationError,
-    model_serializer,
 )
 
-from tradingagents.agents.outlook_validation_diagnostics import (
-    MAX_VALIDATION_ISSUES,
-    OutlookValidationIssue,
-    outlook_validation_issues,
+from tradingagents.agents.outlook_diagnostics import (
+    OutlookDiagnosticOutcome,
+    OutlookFailureDetail as OutlookFailureDetail,
+    OutlookGenerationDiagnostic as OutlookGenerationDiagnostic,
+    outlook_failure_detail as _outlook_failure_detail,
+)
+from tradingagents.agents.outlook_structured import (
+    OutlookModel as OutlookModel,
+    StructuredOutlookModel as StructuredOutlookModel,
+    supports_outlook_envelope,
 )
 from tradingagents.agents.state import AgentState
 from tradingagents.agents.structured import (
@@ -38,82 +40,12 @@ from tradingagents.dataflows.futures_outlook_models import (
 
 logger = logging.getLogger(__name__)
 
-OutlookFailureStage = Literal[
-    "watch_validation",
-    "evidence_validation",
-    "input_validation",
-    "binding",
-    "invocation",
-    "empty_result",
-    "validation",
-    "semantic_validation",
-    "unknown",
-]
-OutlookFinishReason = Literal["stop", "length", "content_filter", "tool_calls", "function_call"]
-OutlookDiagnosticOutcome = Literal["no_details", "recovered", "failed"]
-_FAILURE_STAGES = {
-    "watch_validation",
-    "evidence_validation",
-    "input_validation",
-    "binding",
-    "invocation",
-    "empty_result",
-    "validation",
-    "semantic_validation",
-}
-_FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call"}
-_EXCEPTION_CLASS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
-
-
-class OutlookFailureDetail(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
-
-    stage: OutlookFailureStage
-    exception_class: str = Field(min_length=1, max_length=64, pattern=_EXCEPTION_CLASS.pattern)
-    finish_reason: OutlookFinishReason | None = None
-    validation_issues: tuple[OutlookValidationIssue, ...] = Field(
-        default=(), max_length=MAX_VALIDATION_ISSUES
-    )
-
-    @model_serializer(mode="wrap")
-    def serialize(self, handler: SerializerFunctionWrapHandler) -> JsonValue:
-        data = handler(self)
-        if not self.validation_issues:
-            data.pop("validation_issues", None)
-        return data
-
-
-class OutlookGenerationDiagnostic(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
-
-    outcome: OutlookDiagnosticOutcome
-    failures: tuple[OutlookFailureDetail, ...] = Field(max_length=2)
-
 
 class OutlookGenerationResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     outlook: FuturesReferenceOutlook | None
     diagnostic: OutlookGenerationDiagnostic
-
-
-def _outlook_failure_detail(stage: str, exc: Exception) -> OutlookFailureDetail:
-    completion = getattr(exc, "completion", None)
-    choices = getattr(completion, "choices", None)
-    reason = None
-    if isinstance(choices, (list, tuple)) and choices:
-        reason = getattr(choices[0], "finish_reason", None)
-    exception_class = type(exc).__name__
-    return OutlookFailureDetail(
-        stage=stage if stage in _FAILURE_STAGES else "unknown",
-        exception_class=(
-            exception_class if _EXCEPTION_CLASS.fullmatch(exception_class) else "Exception"
-        ),
-        finish_reason=reason if isinstance(reason, str) and reason in _FINISH_REASONS else None,
-        validation_issues=(
-            outlook_validation_issues(exc) if stage in {"invocation", "validation"} else ()
-        ),
-    )
 
 
 def log_outlook_failure(stage: str, exc: Exception) -> None:
@@ -135,18 +67,6 @@ def _log_failure_detail(detail: OutlookFailureDetail) -> None:
     )
 
 
-class StructuredOutlookModel(Protocol):
-    def invoke(self, prompt: str) -> BaseModel | JsonValue: ...
-
-
-class OutlookModel(Protocol):
-    """Accept existing constructed LLM; model/provider settings stay with caller."""
-
-    def with_structured_output(
-        self, schema: type[FuturesReferenceOutlook]
-    ) -> StructuredOutlookModel | None: ...
-
-
 def create_futures_outlook(
     llm: OutlookModel,
 ) -> Callable[[AgentState], OutlookGenerationResult]:
@@ -155,15 +75,14 @@ def create_futures_outlook(
     def generate(state: AgentState) -> OutlookGenerationResult:
         failures: list[OutlookFailureDetail] = []
 
-        def record_failure(stage: str, exc: Exception) -> None:
-            detail = _outlook_failure_detail(stage, exc)
+        def record_failure(detail: OutlookFailureDetail) -> None:
             failures.append(detail)
             _log_failure_detail(detail)
 
         try:
             decision = WatchDecision.model_validate_json(state.get("crypto_futures_watch_data", ""))
         except ValidationError as exc:
-            record_failure("watch_validation", exc)
+            record_failure(_outlook_failure_detail("watch_validation", exc))
             return OutlookGenerationResult(
                 outlook=None,
                 diagnostic=OutlookGenerationDiagnostic(outcome="failed", failures=tuple(failures)),
@@ -173,7 +92,7 @@ def create_futures_outlook(
                 state.get("crypto_futures_watch_evidence", "")
             )
         except ValidationError as exc:
-            record_failure("evidence_validation", exc)
+            record_failure(_outlook_failure_detail("evidence_validation", exc))
             outlook = unavailable_outlook(decision, "validation_failed")
         else:
             outlook = _generate_futures_outlook(snapshot, decision, llm, record_failure)
@@ -211,42 +130,64 @@ def outlook_prompt(evidence: OutlookInput) -> str:
 def generate_futures_outlook(
     snapshot: WatchSnapshot, decision: WatchDecision, llm: OutlookModel
 ) -> FuturesReferenceOutlook:
-    """One structured attempt; unavailable is terminal, with no free-text retry."""
-    return _generate_futures_outlook(snapshot, decision, llm, log_outlook_failure)
+    """Run at most two structured attempts, with no free-text retry."""
+    return _generate_futures_outlook(snapshot, decision, llm, _log_failure_detail)
 
 
 def _generate_futures_outlook(
     snapshot: WatchSnapshot,
     decision: WatchDecision,
     llm: OutlookModel,
-    on_failure: Callable[[str, Exception], None],
+    record_failure: Callable[[OutlookFailureDetail], None],
 ) -> FuturesReferenceOutlook:
+    def on_failure(stage: str, exc: Exception) -> None:
+        record_failure(_outlook_failure_detail(stage, exc))
+
     try:
         evidence = prepare_outlook_input(snapshot, decision)
     except ContextContractError as exc:
         on_failure("input_validation", exc)
         return unavailable_outlook(decision, "semantic_mismatch")
     try:
-        structured = bind_structured(
-            llm,
-            FuturesReferenceOutlook,
-            "Futures Reference Outlook",
-            on_failure=on_failure,
-        )
-    except (ValueError, RuntimeError, OSError) as exc:
+        bind = getattr(llm, "with_structured_output", None)
+        if callable(bind) and supports_outlook_envelope(bind):
+            envelope = True
+            structured = bind(FuturesReferenceOutlook, include_raw=True)
+        else:
+            envelope = False
+            structured = bind_structured(
+                llm,
+                FuturesReferenceOutlook,
+                "Futures Reference Outlook",
+                on_failure=on_failure,
+            )
+    except NotImplementedError as exc:
+        on_failure("binding", exc)
+        return unavailable_outlook(decision, "unsupported_provider")
+    except (AttributeError, TypeError, ValueError, RuntimeError, OSError) as exc:
         on_failure("binding", exc)
         return unavailable_outlook(decision, "generation_failed")
     if structured is None:
         return unavailable_outlook(decision, "unsupported_provider")
     prompt = outlook_prompt(evidence)
-    result = invoke_structured(
-        structured, prompt, "Futures Reference Outlook", on_failure=on_failure
-    )
-    if result is None:
+    for _ in range(2):
         result = invoke_structured(
             structured, prompt, "Futures Reference Outlook", on_failure=on_failure
         )
-    if result is None:
+        if envelope:
+            match result:
+                case {"raw": AIMessage() | None as raw, "parsed": parsed, "parsing_error": error}:
+                    if isinstance(error, Exception):
+                        record_failure(_outlook_failure_detail("parse_error", error, raw=raw))
+                        continue
+                    if error is None:
+                        result = parsed
+                        if result is None:
+                            stage = "no_response" if raw is None else "missing_structured_output"
+                            record_failure(_outlook_failure_detail(stage, ValueError(), raw=raw))
+        if result is not None:
+            break
+    else:
         return unavailable_outlook(decision, "generation_failed")
     match result:
         case BaseModel():
