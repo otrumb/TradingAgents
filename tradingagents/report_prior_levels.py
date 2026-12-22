@@ -6,7 +6,7 @@ from pydantic import AwareDatetime
 
 from tradingagents.dataflows.crypto_models import FrozenModel, Metric
 from tradingagents.dataflows.crypto_watch_models import DURATIONS, WatchCandle, WatchSnapshot
-from tradingagents.report_futures_mark import price_side, render_mark_comparison
+from tradingagents.report_futures_mark import price_distance, price_side, render_mark_comparison
 from tradingagents.report_language import ReportLanguage, label
 
 
@@ -194,6 +194,13 @@ def render_prior_levels(
     if latest is not None:
         current_close = latest.close
         boundaries.sort(key=lambda boundary: abs(current_close - boundary.level))
+    nearest_heading = label(
+        language,
+        "Nearest old 1h level (by finalized close; observation only)",
+        "Mốc 1h cũ gần nhất (theo giá đóng nến; chỉ quan sát)",
+    )
+    if latest is None:
+        lines.insert(0, f"- {nearest_heading}: {unavailable}.")
     lines.extend(
         "  " + line
         for line in render_mark_comparison(
@@ -242,6 +249,18 @@ def render_prior_levels(
                     break
                 streak += 1
             current = f"{side_label}: {side}; {streak_label}: {streak}"
+        if latest is not None and boundary is boundaries[0]:
+            gap = (
+                f"{price_distance(mark.value, boundary.level)} USDT"
+                if mark is not None and mark.value is not None and mark.observed_at is not None
+                else unavailable
+            )
+            lines.insert(
+                0,
+                f"- {nearest_heading}: {reference} {boundary.level:f}; {current}; "
+                f"{label(language, 'later mark gap (premiumIndex)', 'khoảng cách mark sau nến đóng (premiumIndex)')}: {gap}.",
+            )
+            current = ""
         if latest is None:
             assessment = unavailable
         elif boundary.side == "support" and (
@@ -260,7 +279,9 @@ def render_prior_levels(
                 "nếu giá lại tiếp cận mốc này, quan sát giá đóng cửa 1h sau đó so với mốc",
             )
         lines.append(
-            f"  - {reference} {boundary.level:f}: {evidence}; {current}. "
+            f"  - {reference} {boundary.level:f}: {evidence}"
+            + (f"; {current}" if current else "")
+            + ". "
             f"{label(language, 'Next assessment', 'Đánh giá tiếp theo')}: {assessment}."
         )
         if details:
