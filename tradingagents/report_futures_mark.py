@@ -71,6 +71,11 @@ def price_side(price: Decimal, level: Decimal, language: ReportLanguage) -> str:
     return label(language, "equal to", "bằng")
 
 
+def mark_display_price(value: Decimal) -> Decimal:
+    whole, _, fraction = format(value, "f").partition(".")
+    return Decimal(f"{whole}.{fraction.rstrip('0').ljust(2, '0')}")
+
+
 def render_mark_comparison(
     mark: Metric | None,
     boundaries: tuple[Decimal, Decimal],
@@ -85,8 +90,7 @@ def render_mark_comparison(
     )
     if mark is None or mark.value is None or mark.observed_at is None:
         return [f"- {heading}: {label(language, 'unavailable', 'chưa có dữ liệu')}."]
-    whole, _, fraction = format(mark.value, "f").partition(".")
-    price = Decimal(f"{whole}.{fraction.rstrip('0').ljust(2, '0')}")
+    price = mark_display_price(mark.value)
     timestamp = mark.observed_at.astimezone(UTC).isoformat()
     comparisons = []
     for level, reference in zip(

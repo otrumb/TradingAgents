@@ -109,7 +109,7 @@ def test_frozen_level_summary_uses_current_close_streak_and_eligible_mark(
     prefix, reference = summary.split(heading, 1)
     assert prefix.endswith(before)
     assert reference.endswith(rolling)
-    old = reference[: -len(rolling)]
+    old = reference[: -len(rolling)].split("\n\n", 1)[-1]
     nearest = old.splitlines()[0]
     assert old_support in nearest
     assert latest_side in nearest

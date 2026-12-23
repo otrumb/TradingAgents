@@ -11,9 +11,10 @@ from tradingagents.crypto_report import render_public_evidence
 from tradingagents.dataflows.crypto_models import CryptoContext, SourceFailure
 from tradingagents.dataflows.crypto_pattern_legacy import LegacyPatternEvidence
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
-from tradingagents.dataflows.crypto_watch_models import WatchSnapshot
+from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.report_decision import decision_summary
 from tradingagents.report_futures_mark import current_mark
+from tradingagents.report_futures_observation import ObservationEvidence, render_observation_group
 from tradingagents.report_futures_outlook import render_outlook, validated_outlook
 from tradingagents.report_futures_scenarios import scenario_heading
 from tradingagents.report_language import ReportLanguage, label, localized_labels
@@ -45,13 +46,14 @@ def structured_parts(
     parts: ReportParts = []
     outlook = validated_outlook(state)
     summary = decision_summary(state, language, outlook=outlook)
+    patterns = validate_patterns(state)
     if summary and state.get("asset_type") == "crypto":
         observation = context.prior_level_observation if context is not None else None
+        before, heading, after = summary.partition("\n" + scenario_heading(language) + "\n")
+        has_prior = observation is not None and observation.status == "available"
         snapshot = (
             WatchSnapshot.model_validate_json(state["crypto_futures_watch_evidence"])
-            if observation is not None
-            and observation.status == "available"
-            and state.get("crypto_futures_watch_evidence")
+            if (heading or has_prior) and state.get("crypto_futures_watch_evidence")
             else None
         )
         mark = (
@@ -69,12 +71,20 @@ def structured_parts(
             snapshot.series[2].candles if snapshot is not None else (),
             mark=mark,
         )
-        before, heading, after = summary.partition("\n" + scenario_heading(language) + "\n")
-        summary = (
-            before + heading + prior_levels + "\n" + after
-            if heading and observation is not None and observation.status == "available"
-            else prior_levels + "\n" + summary
-        )
+        compact = ""
+        if heading and snapshot is not None:
+            watch = WatchDecision.model_validate_json(state["crypto_futures_watch_data"])
+            compact = render_observation_group(
+                snapshot, ObservationEvidence(watch, patterns, observation, mark), language
+            )
+        if compact:
+            compact += "\n\n"
+        if heading and has_prior:
+            summary = before + heading + compact + prior_levels + "\n" + after
+        else:
+            if compact:
+                summary = before + heading + compact + after
+            summary = prior_levels + "\n" + summary
         summary = (
             baseline_summary(context, language)
             + "\n"
@@ -128,7 +138,6 @@ def structured_parts(
                 ],
             )
         )
-    patterns = validate_patterns(state)
     if patterns is not None:
         text = (
             render_legacy_patterns(patterns, language)

@@ -8,6 +8,7 @@ from tradingagents.report_futures_mark import (
     price_side,
     render_mark_comparison,
 )
+from tradingagents.report_futures_observation import rolling_levels
 from tradingagents.report_language import ReportLanguage, label
 
 
@@ -49,10 +50,8 @@ def render_wait_scenarios(
 
     # An ok status guarantees >=21 bars in Watch's trimmed suffix. Snapshot
     # validation already requires every finalized close to be strictly before cutoff.
-    prior = snapshot.series[2].candles[-21:-1]
     latest = snapshot.series[2].candles[-1]
-    upper = max(c.high for c in prior)
-    lower = min(c.low for c in prior)
+    lower, upper = rolling_levels(snapshot.series[2].candles)
     four = snapshot.series[1].candles[-20:] if watch.statuses[1] == "ok" else ()
     distance_label = label(language, "distance from close", "khoảng cách từ giá đóng cửa")
     room_label = label(language, "room from breakout level", "khoảng giá từ mức phá vỡ")
