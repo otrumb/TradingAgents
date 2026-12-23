@@ -96,7 +96,17 @@ class RunReports:
             else None,
         )
         if metadata is not None:
-            write_run_metadata(save_path, metadata)
+            write_run_metadata(
+                save_path,
+                ReportRunMetadata(
+                    schema_version=metadata.schema_version,
+                    ticker=metadata.ticker,
+                    trade_date=metadata.trade_date,
+                    created_at=metadata.created_at,
+                    snapshot=metadata.snapshot,
+                    completed_at=datetime.now(UTC),
+                ),
+            )
         return result
 
     def default_report_path(self, ticker) -> Path:

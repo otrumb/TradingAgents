@@ -1,6 +1,6 @@
 import errno
 import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from pathlib import Path
 
 import pytest
@@ -9,11 +9,43 @@ from tests.test_forecast_integration import state
 from tests.test_futures_outlook import snapshot
 from tests.test_report_runs import Reports, metadata
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
+from tradingagents.graph import run_reports
 from tradingagents.report_delta import ReportSnapshot, WatchDetails, compare_report
 from tradingagents.report_measurements import report_context
-from tradingagents.report_runs import latest_prior_run, write_run_metadata
+from tradingagents.report_runs import ReportRunMetadata, latest_prior_run, write_run_metadata
 from tradingagents.report_summary_context import saved_comparison_summary
 from tradingagents.reporting import write_report_tree
+
+
+def test_save_samples_completion_after_real_tree_and_before_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "reports/BTCUSDT_current"
+    marker = destination / "evidence/report_run.json"
+    started = datetime(2026, 1, 9, tzinfo=UTC)
+    finished = started + timedelta(seconds=5)
+    tree_finished = False
+
+    class Clock:
+        @staticmethod
+        def now(tz: tzinfo) -> datetime:
+            assert tz == UTC and not marker.exists()
+            return finished if tree_finished else started
+
+    def write_tree(*args, **kwargs) -> Path:
+        nonlocal tree_finished
+        result = write_report_tree(*args, **kwargs)
+        assert result.is_file() and not marker.exists()
+        tree_finished = True
+        return result
+
+    monkeypatch.setattr(run_reports, "datetime", Clock)
+    monkeypatch.setattr(run_reports, "write_report_tree", write_tree)
+
+    Reports(tmp_path).save_reports(state(), "BTCUSDT", destination, html=False)
+
+    run = ReportRunMetadata.model_validate_json(marker.read_bytes(), strict=True)
+    assert (run.created_at, run.completed_at) == (started, finished)
 
 
 @pytest.mark.parametrize("fail", [False, True])
