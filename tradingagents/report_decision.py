@@ -30,6 +30,7 @@ from tradingagents.report_summary_context import (
     conflict_explanation,
     flat_sell_explanation,
     missing_setup_explanation,
+    render_watch_hierarchy,
 )
 from tradingagents.report_summary_facts import FuturesSummaryFacts, RelativeSummaryFacts
 from tradingagents.spot_decision import SpotAllocation, SpotDecision, derive_spot_action
@@ -154,6 +155,10 @@ def decision_summary(
     lines.extend(flat_sell_explanation(action, language))
     lines.extend(spot_risk)
     if watch is not None:
+        lines.extend(["#### Futures Watch", *render_watch_hierarchy(watch, language)])
+        lines.append("- Watch status (1d/4h/1h): " + "/".join(watch.statuses))
+        if watch.reasons:
+            lines.append("- Watch reasons: " + ", ".join(watch.reasons))
         lines.append(render_watch_timing(watch, language))
         lines.extend(conflict_explanation(watch, language))
         lines.extend(missing_setup_explanation(watch, language))
@@ -165,13 +170,6 @@ def decision_summary(
                 f"- Rule-based Watch setup review: {futures.watch_setup_review_point}; "
                 "independent of AI scenario review"
             )
-        lines.append(
-            f"- Futures Watch: {watch.action}; 1d bias {watch.bias}, "
-            f"4h setup {watch.setup}, 1h trigger {watch.trigger}"
-        )
-        lines.append("- Watch status (1d/4h/1h): " + "/".join(watch.statuses))
-        if watch.reasons:
-            lines.append("- Watch reasons: " + ", ".join(watch.reasons))
         lines.append(render_watch_details(watch))
     else:
         lines.append("- Futures Watch 1d/4h/1h: unavailable")
@@ -225,6 +223,9 @@ def _vietnamese_summary(
     if watch is None:
         lines.append(f"- Futures Watch 1d/4h/1h: {missing}")
     else:
+        lines.extend(render_watch_hierarchy(watch, "vi"))
+        lines.append("- Trạng thái 1d/4h/1h: " + "/".join(watch.statuses))
+        lines.append("- Lý do chờ: " + (", ".join(watch.reasons) or "không có"))
         lines.append(render_watch_timing(watch, "vi"))
         opposite_trigger = (
             watch.action == "wait"
@@ -234,13 +235,6 @@ def _vietnamese_summary(
         )
         if not opposite_trigger:
             lines.extend(conflict_explanation(watch, "vi"))
-        lines.extend(
-            [
-                f"- Futures Watch: {watch.action}; 1d {watch.bias}; 4h {watch.setup}; 1h {watch.trigger}",
-                "- Trạng thái 1d/4h/1h: " + "/".join(watch.statuses),
-                "- Lý do chờ: " + (", ".join(watch.reasons) or "không có"),
-            ]
-        )
         lines.extend(missing_setup_explanation(watch, "vi"))
         trigger_condition = next(
             (

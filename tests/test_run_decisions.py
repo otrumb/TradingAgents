@@ -159,7 +159,7 @@ def test_report_summary_sidecar_and_reuse_preserve_prose(monkeypatch, tmp_path):
     assert "Market analysis" not in text
     assert "Original prose" not in text
     assert "Market Bias: Sell" in text and "Spot Action: NO TRADE; quantity 0" in text
-    assert "1d bias neutral, 4h setup neutral, 1h trigger neutral" in text
+    assert "- 1d trend: neutral\n- 4h setup/rebound: neutral\n- 1h trigger: neutral" in text
     assert "Data vendors: prices configured" in text
     assert (
         (tmp_path / "5_portfolio/decision.md").read_text().endswith(state["final_trade_decision"])

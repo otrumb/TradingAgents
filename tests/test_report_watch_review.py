@@ -6,12 +6,77 @@ from typing import Literal, assert_never
 
 import pytest
 
-from tests.test_futures_outlook import snapshot
+from tests.test_futures_outlook import payload, snapshot
 from tests.test_report_explanation_clarity import btc_missing_setup
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.futures_outlook_models import unavailable_outlook
 from tradingagents.report_language import ReportLanguage
 from tradingagents.reporting import write_report_tree
+
+
+@pytest.mark.parametrize("language", ["en", "vi"])
+@pytest.mark.parametrize(
+    ("direction", "bias", "reason"),
+    [(-1, "short", "timeframe_conflict"), (0, "neutral", "neutral_bias")],
+)
+def test_wait_leads_watch_even_with_long_setup_and_ai_leaning(
+    tmp_path: Path, language: ReportLanguage, direction: int, bias: str, reason: str
+) -> None:
+    source = snapshot(direction=direction)
+    long_setup = snapshot(direction=1, wait=False).series[1]
+    source = source.model_copy(update={"series": (source.series[0], long_setup, source.series[2])})
+    watch = evaluate_watch(source)
+    state = {
+        "asset_type": "crypto",
+        "company_of_interest": "BTC-USD",
+        "crypto_futures_watch_evidence": source.model_dump_json(),
+        "crypto_futures_watch_data": watch.model_dump_json(),
+        "crypto_futures_outlook_data": json.dumps(payload(source, "long_leaning")),
+    }
+
+    write_report_tree(
+        state,
+        "BTC-USD",
+        tmp_path,
+        html=False,
+        settings={"output_language": "Vietnamese" if language == "vi" else "English"},
+    )
+
+    summary = (tmp_path / "0_summary/decision.md").read_text(encoding="utf-8")
+    heading = "Theo dõi Futures (Futures Watch)" if language == "vi" else "Futures Watch"
+    watch_lines = summary.split(f"#### {heading}\n", 1)[1].splitlines()
+    first = next(line for line in watch_lines if not line.startswith("- Thẩm quyền:"))
+    no_entry = (
+        "chưa có tín hiệu vào lệnh được xác nhận"
+        if language == "vi"
+        else "no validated entry signal"
+    )
+    assert first.startswith("- Futures Watch: wait;") and no_entry in first
+    start = watch_lines.index(first)
+    labels = (
+        ("Xu hướng 1d", "Thiết lập/nhịp hồi 4h", "Kích hoạt 1h")
+        if language == "vi"
+        else ("1d trend", "4h setup/rebound", "1h trigger")
+    )
+    assert watch_lines[start + 1 : start + 4] == [
+        f"- {label}: {signal}"
+        for label, signal in zip(labels, (bias, "long", "neutral"), strict=True)
+    ]
+    status = "Trạng thái 1d/4h/1h" if language == "vi" else "Watch status (1d/4h/1h)"
+    reasons = "Lý do chờ" if language == "vi" else "Watch reasons"
+    assert f"- {status}: ok/ok/ok" in watch_lines
+    assert f"- {reasons}: {reason}" in watch_lines
+    assert "unscored" in first
+    assert "long_leaning" not in summary
+    assert "Saved Watch changes:" not in summary and "Thay đổi Watch đã lưu:" not in summary
+    outlook = (tmp_path / "8_futures_outlook/outlook.md").read_text(encoding="utf-8")
+    assert "reference-only" in outlook and "non-executable" in outlook
+    ai_leaning = (
+        "Thiên hướng AI tham khảo (Leaning): long_leaning"
+        if language == "vi"
+        else "AI reference leaning: long&#95;leaning"
+    )
+    assert f"- {ai_leaning}" in outlook.splitlines()
 
 
 @pytest.mark.parametrize("language", ["vi", "en"])

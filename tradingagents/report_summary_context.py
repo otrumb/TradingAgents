@@ -10,6 +10,22 @@ from tradingagents.report_measurements import ReportContext
 from tradingagents.spot_decision import SpotAction, SpotDecision
 
 
+def render_watch_hierarchy(watch: WatchDecision, language: ReportLanguage) -> list[str]:
+    verdict = f"- Futures Watch: {watch.action}"
+    if watch.action == "wait":
+        verdict += label(
+            language,
+            "; no validated entry signal; directional outcome unscored.",
+            "; chưa có tín hiệu vào lệnh được xác nhận; không chấm điểm theo hướng (unscored).",
+        )
+    return [
+        verdict,
+        f"- {label(language, '1d trend', 'Xu hướng 1d')}: {watch.bias}",
+        f"- {label(language, '4h setup/rebound', 'Thiết lập/nhịp hồi 4h')}: {watch.setup}",
+        f"- {label(language, '1h trigger', 'Kích hoạt 1h')}: {watch.trigger}",
+    ]
+
+
 def flat_sell_explanation(action: SpotDecision | None, language: ReportLanguage) -> list[str]:
     """Explain only a known flat Sell; unavailable holdings remain unknown."""
     if (

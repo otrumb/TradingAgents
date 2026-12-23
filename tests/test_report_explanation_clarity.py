@@ -109,9 +109,12 @@ def test_complete_watch_keeps_data_sufficiency_separate_from_failed_ai(
     assert re.findall(r"\((\w+)\)", futures["Diễn giải AI"]) == ["generation_failed"]
     if asset == "BTC":
         assert re.findall(r"\((\w+)\)", futures["Thiết lập còn thiếu"]) == ["missing_setup"]
-    assert futures["Futures Watch"] == (
-        f"wait; 1d {watch.bias}; 4h {watch.setup}; 1h {watch.trigger}"
-    )
+    assert (
+        futures["Futures Watch"].split(";", 1)[0],
+        futures["Xu hướng 1d"],
+        futures["Thiết lập/nhịp hồi 4h"],
+        futures["Kích hoạt 1h"],
+    ) == ("wait", watch.bias, watch.setup, watch.trigger)
     condition = next(c for c in watch.conditions if c.name == "short:close_below_prior_20_low")
     observation = futures["Quan sát 1h"]
     assert "cần đóng dưới ngưỡng" in observation
