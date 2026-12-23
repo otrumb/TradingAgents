@@ -97,9 +97,10 @@ def render_outlook(outlook: FuturesReferenceOutlook, language: ReportLanguage = 
     lines = [
         "- Authority: reference-only",
         "- Scope: non-executable",
+        "- AI scenarios do not determine the rule-based Futures Watch action.",
         "- Threshold meaning: evidence conditions only",
         f"- Status: {outlook.status}",
-        f"- Leaning: {_text(outlook.leaning)}",
+        f"- AI reference leaning: {_text(outlook.leaning)}",
         "- Narrative rationale: retained in exact sidecar; not part of the authoritative report.",
         f"- As of: {outlook.as_of.isoformat() if outlook.as_of else 'unavailable'}",
         f"- Source: {outlook.provenance.source}; {outlook.provenance.market}",
@@ -131,8 +132,9 @@ def _vietnamese_outlook(outlook: FuturesReferenceOutlook) -> str:
     """Project typed citations only; never render model-written rationale."""
     lines = [
         "- Thẩm quyền: reference-only; phạm vi: non-executable.",
+        "- Kịch bản AI không quyết định hành động Futures Watch theo quy tắc.",
         f"- Trạng thái: {outlook.status}",
-        f"- Thiên hướng tham khảo (Leaning): {outlook.leaning}",
+        f"- Thiên hướng AI tham khảo (Leaning): {outlook.leaning}",
         f"- Thời điểm: {outlook.as_of.isoformat() if outlook.as_of else 'unavailable'}",
         f"- Nguồn: {outlook.provenance.source}; {outlook.provenance.market}",
         "- Diễn giải tự do: chỉ lưu trong sidecar gốc; không dùng làm quyết định.",
