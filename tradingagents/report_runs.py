@@ -21,6 +21,7 @@ class ReportRunMetadata(FrozenModel):
     trade_date: date = Field(strict=True)
     created_at: AwareDatetime
     snapshot: ReportSnapshot
+    completed_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def consistent_run(self) -> Self:
@@ -30,6 +31,12 @@ class ReportRunMetadata(FrozenModel):
             or self.trade_date != self.snapshot.trade_date
         ):
             raise ContextContractError(field="report run identity/date/UTC timestamp")
+        if self.completed_at is not None and (
+            self.completed_at.utcoffset() != timedelta(0) or self.completed_at < self.created_at
+        ):
+            raise ContextContractError(
+                field="report run completed_at must be UTC and >= created_at"
+            )
         return self
 
 
