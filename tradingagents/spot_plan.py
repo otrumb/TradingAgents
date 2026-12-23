@@ -7,6 +7,7 @@ from tradingagents.agents.rating import parse_rating
 from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
+from tradingagents.report_spot_reduction import underweight_explanation
 from tradingagents.spot_decision import SpotAllocation, derive_spot_action, render_spot_decision
 
 
@@ -27,7 +28,7 @@ def benchmark_context(ticker: str, settings: Mapping | None = None) -> str:
     )
 
 
-def render_spot_plan(state: Mapping, text: str, stage: str) -> str:
+def render_spot_plan(state: Mapping, text: str, stage: str, *, appendix: bool = False) -> str:
     """Replace execution prose at the shared structured/fallback output boundary.
 
     No regex can reliably remove hypothetical sizes from arbitrary prose. Spot
@@ -66,10 +67,14 @@ def render_spot_plan(state: Mapping, text: str, stage: str) -> str:
         bias = "REVIEW" if rating == "REVIEW" else PortfolioRating(rating)
         decision = derive_spot_action(allocation, bias)
         lines.extend(["", render_spot_decision(decision)])
-        if decision.quantity == 0:
-            lines.append("Sizing: unknown or no authorized trade; no actionable amount.")
-        if allocation.unknown_reasons:
-            lines.append("Sizing unknown: " + "; ".join(allocation.unknown_reasons))
+        reduction_explanation = underweight_explanation(decision, "en") if appendix else []
+        if reduction_explanation:
+            lines.extend(reduction_explanation)
+        else:
+            if decision.quantity == 0:
+                lines.append("Sizing: unknown or no authorized trade; no actionable amount.")
+            if allocation.unknown_reasons:
+                lines.append("Sizing unknown: " + "; ".join(allocation.unknown_reasons))
     lines.extend(
         [
             "",

@@ -115,7 +115,12 @@ def _section_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, st
                 if final_state.get("asset_type") == "crypto" or path == ("crypto_report",):
                     value = without_json_dumps(value)
                 if agent in {"Research Manager", "Trader", "Portfolio Manager"}:
-                    value = render_spot_plan(final_state, value, agent)
+                    value = render_spot_plan(
+                        final_state,
+                        value,
+                        agent,
+                        appendix=final_state.get("asset_type") == "crypto",
+                    )
                 elif final_state.get("asset_type") == "crypto":
                     value = project_crypto_prose(value, agent)
                 written.append((agent, filename, value))

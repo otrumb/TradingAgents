@@ -1,10 +1,12 @@
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.report_decision import decision_summary
 from tradingagents.report_language import ReportLanguage
+from tradingagents.reporting import write_report_tree
 from tradingagents.spot_decision import SpotAllocation, derive_spot_action
 
 
@@ -174,3 +176,61 @@ def test_zero_held_unknown_gap_reports_only_decisive_reason(
         else "- Underweight NO TRADE reason: no positive Spot holding to reduce."
     )
     assert "target_weight" not in result
+
+
+@pytest.mark.parametrize(
+    "rating,held,exposure,gap",
+    [
+        (PortfolioRating.UNDERWEIGHT, 2, 400, None),
+        (PortfolioRating.UNDERWEIGHT, None, None, None),
+        (PortfolioRating.UNDERWEIGHT, 2, 0, -100),
+        (PortfolioRating.UNDERWEIGHT, 0, None, None),
+        (PortfolioRating.UNDERWEIGHT, 2, 400, 0),
+        (PortfolioRating.OVERWEIGHT, 2, 400, None),
+    ],
+)
+def test_pm_appendix_uses_summary_blockers_only_for_underweight_no_trade(
+    tmp_path: Path,
+    rating: PortfolioRating,
+    held: int | None,
+    exposure: int | None,
+    gap: int | None,
+) -> None:
+    addition_blockers = (
+        "long stop sizing requires risk_budget and 0 < stop_price < mark_price",
+        "missing max_weight",
+        "missing open_orders (provide [] when none)",
+    )
+    allocation = SpotAllocation(
+        ticker="ETH-USD",
+        held_quantity=Decimal(held) if held is not None else None,
+        current_exposure=Decimal(exposure) if exposure is not None else None,
+        target_gap=Decimal(gap) if gap is not None else None,
+        unknown_reasons=("missing target_weight", *addition_blockers),
+    )
+    state = {
+        "asset_type": "crypto",
+        "company_of_interest": "ETH-USD",
+        "trade_date": "2026-12-23",
+        "final_rating": rating.value,
+        "final_trade_decision": f"**Rating**: {rating}",
+        "spot_allocation_data": allocation.model_dump_json(),
+        "spot_action_data": derive_spot_action(allocation, rating).model_dump_json(),
+    }
+
+    complete = write_report_tree(state, "ETHUSD", tmp_path, {"output_language": "en"}, html=False)
+
+    appendix = (tmp_path / "full_research.md").read_text(encoding="utf-8")
+    assert "- Spot action: NO TRADE" in appendix
+    prefix = "- Underweight NO TRADE reason:"
+    if rating == PortfolioRating.UNDERWEIGHT:
+        summary = complete.read_text(encoding="utf-8")
+        summary_reason = next(line for line in summary.splitlines() if line.startswith(prefix))
+        assert summary_reason in appendix.splitlines()
+        assert "Sizing unknown:" not in appendix
+        assert not any(
+            blocker in appendix for blocker in ("risk_budget", "max_weight", "open_orders")
+        )
+    else:
+        assert prefix not in appendix
+        assert "Sizing unknown: " + "; ".join(allocation.unknown_reasons) in appendix

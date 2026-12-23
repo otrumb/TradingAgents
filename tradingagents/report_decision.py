@@ -6,7 +6,6 @@ from decimal import Decimal
 from pydantic import ValidationError
 
 from tradingagents.agents.rating import run_rating
-from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.crypto_pattern_report import pattern_sources, validate_patterns
 from tradingagents.dataflows.crypto_models import ContextContractError, CryptoContext
 from tradingagents.dataflows.crypto_relative_models import RelativeBaselineSignal
@@ -25,6 +24,7 @@ from tradingagents.relative_run import (
 from tradingagents.report_futures_mark import current_mark
 from tradingagents.report_futures_scenarios import render_wait_scenarios
 from tradingagents.report_language import ReportLanguage
+from tradingagents.report_spot_reduction import underweight_explanation
 from tradingagents.report_spot_risk import render_spot_risk
 from tradingagents.report_summary_context import (
     conflict_explanation,
@@ -32,7 +32,7 @@ from tradingagents.report_summary_context import (
     missing_setup_explanation,
 )
 from tradingagents.report_summary_facts import FuturesSummaryFacts, RelativeSummaryFacts
-from tradingagents.spot_decision import SpotAction, SpotAllocation, SpotDecision, derive_spot_action
+from tradingagents.spot_decision import SpotAllocation, SpotDecision, derive_spot_action
 
 
 def decision_summary(
@@ -150,7 +150,7 @@ def decision_summary(
         if action is not None
         else "- Spot Action: unavailable"
     )
-    lines.extend(_underweight_explanation(action, language))
+    lines.extend(underweight_explanation(action, language))
     lines.extend(flat_sell_explanation(action, language))
     lines.extend(spot_risk)
     if watch is not None:
@@ -182,59 +182,6 @@ def decision_summary(
     return "\n".join(lines)
 
 
-def _underweight_explanation(action: SpotDecision | None, language: ReportLanguage) -> list[str]:
-    if (
-        action is None
-        or action.market_bias != PortfolioRating.UNDERWEIGHT
-        or action.action != SpotAction.NO_TRADE
-    ):
-        return []
-    allocation = action.allocation
-    held, exposure, gap = (
-        allocation.held_quantity,
-        allocation.current_exposure,
-        allocation.target_gap,
-    )
-    reasons: list[tuple[str, str]] = []
-    if held is None:
-        reasons.append(("held quantity unknown", "chưa biết khối lượng đang giữ"))
-    elif held <= 0:
-        return [
-            "- Lý do Underweight NO TRADE: không có vị thế Spot dương để giảm."
-            if language == "vi"
-            else "- Underweight NO TRADE reason: no positive Spot holding to reduce."
-        ]
-    if exposure is None:
-        reasons.append(("current exposure unknown", "chưa biết giá trị vị thế hiện tại"))
-    elif exposure <= 0:
-        reasons.append(("current exposure must be positive", "giá trị vị thế hiện tại phải dương"))
-    if gap is None:
-        reasons.append(("target gap unknown", "chưa biết chênh lệch mục tiêu"))
-        if "missing target_weight" in allocation.unknown_reasons:
-            reasons[-1] = (
-                reasons[-1][0] + " (missing target_weight)",
-                reasons[-1][1] + " (thiếu target_weight)",
-            )
-    if not reasons:
-        reasons.append(
-            (
-                "no excess above target (target gap >= 0)",
-                "không có phần vượt mục tiêu (chênh lệch mục tiêu >= 0)",
-            )
-        )
-    if language == "vi":
-        return [
-            "- Lý do Underweight NO TRADE: "
-            + "; ".join(vi for _, vi in reasons)
-            + ". Underweight chỉ giảm phần vượt mục tiêu; không tự động bán toàn bộ vị thế."
-        ]
-    return [
-        "- Underweight NO TRADE reason: "
-        + "; ".join(en for en, _ in reasons)
-        + ". Underweight only reduces excess above target; it does not automatically sell the entire holding."
-    ]
-
-
 def _vietnamese_summary(
     state: dict, action: SpotDecision | None, futures: FuturesSummaryFacts, spot_risk: list[str]
 ) -> str:
@@ -264,7 +211,7 @@ def _vietnamese_summary(
                 f"- Lý do: Market Bias={action.market_bias}; quy tắc phân bổ Spot xác định.",
             ]
         )
-        lines.extend(_underweight_explanation(action, "vi"))
+        lines.extend(underweight_explanation(action, "vi"))
         lines.extend(flat_sell_explanation(action, "vi"))
     lines.extend(spot_risk)
     lines.extend(
