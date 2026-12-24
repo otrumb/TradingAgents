@@ -11,6 +11,8 @@ from tradingagents.agents.futures_outlook import (
     create_futures_outlook,
     generate_futures_outlook,
 )
+from tradingagents.agents.outlook_diagnostics import outlook_failure_detail
+from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 
@@ -215,7 +217,45 @@ def test_model_level_validation_error_recovers_on_existing_retry():
     ] == [("$", "value_error")]
 
 
-@pytest.mark.parametrize("key", ["path", "code"])
+class DerivedContractError(ContextContractError):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("title", "loc", "cause", "expected"),
+    [
+        ("FuturesReferenceOutlook", (), ValueError(f"outlook symbol {SECRET}"), "$"),
+        (
+            "FuturesReferenceOutlook",
+            (),
+            ContextContractError(field=f"outlook symbol {SECRET}"),
+            "$",
+        ),
+        ("FuturesReferenceOutlook", (), DerivedContractError(field="outlook symbol"), "$"),
+        (
+            "FuturesReferenceOutlook",
+            ("symbol",),
+            ContextContractError(field="outlook symbol"),
+            "symbol",
+        ),
+        ("ProviderResponse", (), ContextContractError(field="outlook symbol"), None),
+    ],
+)
+def test_unattributable_validation_error_does_not_persist_reason(
+    title: str, loc: tuple[str, ...], cause: ValueError, expected: str | None
+) -> None:
+    error = ValidationError.from_exception_data(
+        title, [{"type": "value_error", "loc": loc, "ctx": {"error": cause}, "input": SECRET}]
+    )
+    detail = outlook_failure_detail("parse_error", error)
+
+    assert detail.model_dump(mode="json").get("validation_issues") == (
+        [{"path": expected, "code": "value_error"}] if expected is not None else None
+    )
+    assert SECRET not in detail.model_dump_json()
+
+
+@pytest.mark.parametrize("key", ["path", "code", "reason"])
 def test_diagnostic_rejects_untrusted_validation_metadata(key: str):
     issue = {"path": "rationale", "code": "missing"}
     issue[key] = SECRET
@@ -240,7 +280,12 @@ def test_legacy_diagnostic_round_trips_without_new_fields():
         "outcome": "failed",
         "failures": [
             {"stage": "invocation", "exception_class": "ValidationError", "finish_reason": None},
-            {"stage": "empty_result", "exception_class": "ValueError", "finish_reason": None},
+            {
+                "stage": "parse_error",
+                "exception_class": "ValidationError",
+                "finish_reason": "tool_calls",
+                "validation_issues": [{"path": "$", "code": "value_error"}],
+            },
         ],
     }
     diagnostic = OutlookGenerationDiagnostic.model_validate(legacy)

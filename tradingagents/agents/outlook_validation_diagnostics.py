@@ -1,9 +1,19 @@
 """Allowlisted diagnostics for the closed Futures output schema, never its input."""
 
-from typing import Literal, get_args
+from typing import Literal, Self, get_args
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    JsonValue,
+    SerializerFunctionWrapHandler,
+    ValidationError,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
+from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_watch_models import WatchCondition
 from tradingagents.dataflows.futures_outlook_models import (
     FuturesReferenceOutlook,
@@ -38,6 +48,21 @@ ErrorCode = Literal[
 _ERROR_CODES = frozenset(get_args(ErrorCode))
 MAX_VALIDATION_ISSUES = 8
 
+OutlookValidationReason = Literal[
+    "symbol_mismatch",
+    "available_content",
+    "unavailable_content",
+    "watch_action_override",
+    "counter_scenario",
+]
+_ROOT_REASONS: dict[str, OutlookValidationReason] = {
+    "outlook symbol": "symbol_mismatch",
+    "available outlook content": "available_content",
+    "unavailable outlook content": "unavailable_content",
+    "outlook watch action override": "watch_action_override",
+    "outlook counter scenario": "counter_scenario",
+}
+
 # Full paths only. Integer positions are normalized to [] rather than persisted.
 _PATHS = {
     (): "$",
@@ -66,6 +91,7 @@ class OutlookValidationIssue(BaseModel):
 
     code: ErrorCode
     path: str | None = None
+    reason: OutlookValidationReason | None = None
 
     @field_validator("path")
     @classmethod
@@ -74,13 +100,26 @@ class OutlookValidationIssue(BaseModel):
             raise ValueError("Unrecognized outlook schema path")
         return path
 
+    @model_validator(mode="after")
+    def root_reason_only(self) -> Self:
+        if self.reason is not None and (self.path, self.code) != ("$", "value_error"):
+            raise ValueError("Outlook reason requires a root value error")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> JsonValue:
+        data = handler(self)
+        if self.reason is None:
+            data.pop("reason", None)
+        return data
+
 
 def outlook_validation_issues(exc: Exception) -> tuple[OutlookValidationIssue, ...]:
     """Only direct Pydantic failures naming our output model have attributable paths."""
     if type(exc) is not ValidationError or exc.title != FuturesReferenceOutlook.__name__:
         return ()
     issues: list[OutlookValidationIssue] = []
-    for error in exc.errors(include_input=False, include_context=False, include_url=False):
+    for error in exc.errors(include_input=False, include_context=True, include_url=False):
         code = error["type"]
         if code not in _ERROR_CODES:
             continue
@@ -89,7 +128,14 @@ def outlook_validation_issues(exc: Exception) -> tuple[OutlookValidationIssue, .
         if code != "extra_forbidden":
             location = tuple(None if type(part) is int else part for part in error["loc"])
             path = _PATHS.get(location)
-        issue = OutlookValidationIssue(code=code, path=path)
+        reason = None
+        if code == "value_error" and error["loc"] == ():
+            cause = error.get("ctx", {}).get("error")
+            if type(cause) is ContextContractError:
+                field = getattr(cause, "field", None)
+                if type(field) is str:
+                    reason = _ROOT_REASONS.get(field)
+        issue = OutlookValidationIssue(code=code, path=path, reason=reason)
         if issue not in issues:
             issues.append(issue)
         if len(issues) == MAX_VALIDATION_ISSUES:
