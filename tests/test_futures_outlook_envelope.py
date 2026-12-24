@@ -1,9 +1,12 @@
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import pytest
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from pydantic import JsonValue, ValidationError
 
 from tests.test_futures_outlook import payload, snapshot
 from tradingagents.agents.futures_outlook import OutlookGenerationDiagnostic, create_futures_outlook
@@ -11,7 +14,9 @@ from tradingagents.agents.outlook_structured import OutlookEnvelope
 from tradingagents.agents.state import AgentState
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
+from tradingagents.graph.futures_outlook import create_futures_outlook_node
 from tradingagents.llm_clients.openai_client import DeepSeekChatOpenAI
+from tradingagents.reporting import write_report_tree
 
 SECRET = "outlook_sensitive_payload"
 
@@ -101,6 +106,62 @@ def test_envelope_failure_is_sanitized_and_retries_once(
         (stage, exception_class, finish_reason),
     ]
     assert SECRET not in diagnostic
+    assert SECRET not in repr([record.__dict__ for record in caplog.records])
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "reason"),
+    [
+        ("symbol", "ETHUSDT", "symbol_mismatch"),
+        ("as_of", None, "available_content"),
+        ("status", "unavailable", "unavailable_content"),
+        ("watch_action", "consider_long", "watch_action_override"),
+        ("counter_scenario", "short_leaning", "counter_scenario"),
+    ],
+)
+def test_real_root_parse_error_persists_only_allowlisted_reason(
+    key: str,
+    value: JsonValue,
+    reason: str,
+    outlook_state: AgentState,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    invalid = payload(snapshot())
+    if key == "counter_scenario":
+        counter = invalid[key]
+        assert isinstance(counter, dict)
+        value = {**counter, "leaning": value}
+    invalid[key] = value
+    invalid["rationale"] = SECRET
+    with pytest.raises(ValidationError) as failure:
+        FuturesReferenceOutlook.model_validate(invalid)
+    envelope: OutlookEnvelope = {
+        "raw": AIMessage(content=SECRET, response_metadata={"finish_reason": "tool_calls"}),
+        "parsed": None,
+        "parsing_error": failure.value,
+    }
+    state: AgentState = {**outlook_state, "asset_type": "crypto", "company_of_interest": "BTC-USD"}
+    model = EnvelopeModel(iter([envelope, envelope]))
+    update = create_futures_outlook_node(create_futures_outlook(model))(state)
+    write_report_tree({**state, **update}, "BTC-USD", tmp_path)
+
+    sidecar = tmp_path / "evidence/crypto_futures_outlook_diagnostic.json"
+    saved = sidecar.read_text(encoding="utf-8")
+    assert json.loads(saved) == {
+        "outcome": "failed",
+        "failures": [
+            {
+                "stage": "parse_error",
+                "exception_class": "ValidationError",
+                "finish_reason": "tool_calls",
+                "validation_issues": [{"path": "$", "code": "value_error", "reason": reason}],
+            }
+        ]
+        * 2,
+    }
+    assert f"$:value_error:{reason}" in caplog.text
     assert SECRET not in repr([record.__dict__ for record in caplog.records])
     assert all(record.exc_info is None for record in caplog.records)
 

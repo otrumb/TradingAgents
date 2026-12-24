@@ -57,7 +57,9 @@ def _log_failure_detail(detail: OutlookFailureDetail) -> None:
     suffix = f" finish_reason={detail.finish_reason}" if detail.finish_reason is not None else ""
     if detail.validation_issues:
         suffix += " validation_issues=" + ",".join(
-            f"{issue.path or '<unknown>'}:{issue.code}" for issue in detail.validation_issues
+            f"{issue.path or '<unknown>'}:{issue.code}"
+            + (f":{issue.reason}" if issue.reason is not None else "")
+            for issue in detail.validation_issues
         )
     logger.warning(
         "Futures Reference Outlook: failure stage=%s exception_class=%s%s",
