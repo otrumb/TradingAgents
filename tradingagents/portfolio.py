@@ -115,9 +115,8 @@ class PortfolioContext(BaseModel):
             )
             spelled = position.ticker.strip().upper()
             listed = f" (listed as {position.ticker})" if spelled != symbol else ""
-            lines.append(
-                f"- Current position in {symbol}: {position.quantity:,.4g} units{price}{listed}"
-            )
+            quantity = str(position.quantity).removesuffix(".0")
+            lines.append(f"- Current position in {symbol}: {quantity} units{price}{listed}")
         if not held:
             lines.append(f"- No current position in {symbol}")
         if self.cash is not None:
@@ -128,7 +127,9 @@ class PortfolioContext(BaseModel):
         if others:
             lines.append(
                 "- Other positions: "
-                + ", ".join(f"{p.ticker.upper()} {p.quantity:,.4g}" for p in others)
+                + ", ".join(
+                    f"{p.ticker.upper()} {str(p.quantity).removesuffix('.0')}" for p in others
+                )
             )
         from tradingagents.portfolio_sizing import calculate_sizing
 
