@@ -5,7 +5,7 @@ from typing import Literal
 
 import pytest
 
-from tests.double_turn_fixtures import FLAT, TOP, inputs, reflect
+from tests.double_turn_fixtures import FLAT, TOP, Row, inputs, reflect
 from tests.test_report_futures_mark import _context, _snapshot, _state
 from tradingagents.dataflows.crypto_pattern_models import (
     CryptoPatternEvidence,
@@ -16,6 +16,8 @@ from tradingagents.dataflows.crypto_watch_models import WATCH_SAFETY_LAG, WatchS
 from tradingagents.forecast_journal import run_facts
 from tradingagents.memory import TradingMemoryLog
 from tradingagents.report_composition import structured_parts
+from tradingagents.report_decision import decision_summary
+from tradingagents.report_futures_observation import nearest_neckline
 from tradingagents.report_language import ReportLanguage
 from tradingagents.report_measurements import report_context
 from tradingagents.report_runs import ReportRunMetadata
@@ -102,3 +104,170 @@ def test_compact_observation_uses_confirmed_same_run_pattern_or_frozen_level(
         assert " 106;" in observation
         assert "(+5 USDT)" in observation and "(+3.50 USDT)" in observation
     assert "Long > 112; Short < 100." in summary
+
+
+@pytest.mark.parametrize("language", ["en", "vi"])
+def test_neutral_daily_bias_still_reports_both_typed_4h_counts(language: ReportLanguage) -> None:
+    source = _snapshot("ETH")
+    daily, four, hour = source.series
+    last = four.candles[-1].model_copy(update={"close": Decimal(201)})
+    four = four.model_copy(update={"candles": (*four.candles[:-1], last)})
+    state = _state(source.model_copy(update={"series": (daily, four, hour)}), None)
+
+    report = decision_summary(state, language)
+
+    long = next(line for line in report.splitlines() if line.startswith("- 4h Long:"))
+    short = next(line for line in report.splitlines() if line.startswith("- 4h Short:"))
+    assert "neutral_bias" in report
+    assert "2/3" in long and "1/3" in short
+    assert ("đỉnh nến trước" if language == "vi" else "previous candle high") in long
+    assert ("đáy nến trước" if language == "vi" else "previous candle low") in short
+    assert "201" in long and "> 201" in long and "EMA20" not in long
+
+
+@pytest.mark.parametrize("language", ["en", "vi"])
+@pytest.mark.parametrize("coverage", ["waiting", "confirming_4h", "bounded", "gap"])
+def test_neckline_reactions_use_contiguous_hours_after_4h_close(
+    language: ReportLanguage, coverage: Literal["waiting", "confirming_4h", "bounded", "gap"]
+) -> None:
+    source = _snapshot("BTC")
+    four_bars = inputs((*reflect((FLAT,) * 147 + TOP), ("110", "115", "105", "111")), "4h").candles
+    rejection: Row = ("109", "112", "107", "109")
+    touch: Row = ("109", "110", "107", "109")
+    quiet: Row = ("109", "109", "107", "109")
+    through_confirmation = (quiet,) * (4 * len(four_bars) - 2) + (
+        rejection,
+        ("111", "115", "111", "111"),
+    )
+    after = (
+        (rejection, touch)
+        if coverage == "confirming_4h"
+        else (rejection, quiet, quiet, rejection, touch)
+    )
+    if coverage == "waiting":
+        after = ()
+    if coverage == "gap":
+        after = (quiet,) * 101 + after
+    hour_bars = inputs(through_confirmation + after, "1h").candles
+    if coverage == "gap":
+        end = len(through_confirmation)
+        hour_bars = (*hour_bars[:end], *hour_bars[end + 1 :])
+    server = hour_bars[-1].close_time + timedelta(minutes=21)
+    four = source.series[1].model_copy(update={"candles": four_bars})
+    current = WatchSnapshot(
+        asset="BTC",
+        symbol="BTCUSDT",
+        as_of=None,
+        server_time=server,
+        cutoff=server - WATCH_SAFETY_LAG,
+        observable_at=server,
+        series=(
+            source.series[0].model_copy(update={"candles": ()}),
+            four,
+            source.series[2].model_copy(update={"candles": hour_bars}),
+        ),
+    )
+    state = _state(current, None)
+    state["trade_date"] = server.date().isoformat()
+    evidence = CryptoPatternEvidence(
+        asset="BTC",
+        run_date=server.date(),
+        catalog=PatternCatalogEvidence(),
+        streams=(evaluate_stream(watch_stream("BTC", four, server)),),
+    )
+    state["crypto_pattern_evidence"] = evidence.model_dump_json()
+    state["crypto_pattern_report"] = evidence.summary().model_dump_json()
+
+    report = structured_parts(state, language)[0][2][0][2]
+
+    assert (
+        "4h double-bottom neckline 110" in report or "đường cổ hai đáy 4h đã xác nhận 110" in report
+    )
+    heading = "Phản ứng gần đây" if language == "vi" else "Recent reactions"
+    (line,) = [line for line in report.splitlines() if heading in line]
+    if coverage == "gap":
+        assert ("không có dữ liệu" if language == "vi" else "data unavailable") in line
+        return
+    if coverage == "waiting":
+        assert (
+            "đang chờ nến 1h" if language == "vi" else "waiting for the first finalized 1h"
+        ) in line
+        return
+    assert ("1 lần bị từ chối" if language == "vi" else "1 rejection (") in line
+    assert ("1 lần chạm đúng mốc" if language == "vi" else "1 exact touch (") in line
+    assert ("đóng dưới mốc" if language == "vi" else "closed below level") in line
+    latest = "T05:00+07:00" if coverage == "confirming_4h" else "T08:00+07:00"
+    assert f"{latest} ICT," in line
+    hours = 2 if coverage == "confirming_4h" else 4
+    assert (f"{hours} nến 1h" if language == "vi" else f"last {hours} finalized 1h") in line
+
+
+@pytest.mark.parametrize(
+    ("case", "close", "native_level", "report_level"),
+    [
+        ("valid", "99", 90, 90),
+        ("valid", "101", 110, 110),
+        ("valid", "100", 90, 90),
+        ("gap", "99", 110, 110),
+        ("recross", "99", 90, 110),
+        ("wrong_peak", "99", 90, 110),
+    ],
+)
+def test_native_and_report_rank_both_kinds_but_report_authenticates_top(
+    case: str, close: str, native_level: int, report_level: int
+) -> None:
+    source = _snapshot("BTC")
+    down: Row = ("90", "91", "88", "89")
+    four_bars = inputs((FLAT,) * 147 + TOP + (down, ("91", "92", "90", "91"), down), "4h").candles
+    up = reflect((down,))[0]
+    hour_bars = inputs(
+        (*reflect((FLAT,) * (4 * len(four_bars) - len(TOP) - 2) + TOP), up, (close,) * 4),
+        "1h",
+    ).candles
+    server = hour_bars[-1].close_time + timedelta(minutes=21)
+    four = source.series[1].model_copy(update={"candles": four_bars})
+    hour = source.series[2].model_copy(update={"candles": hour_bars})
+    top_stream = evaluate_stream(watch_stream("BTC", four, server))
+    if case == "gap":
+        four = four.model_copy(update={"candles": (*four_bars[:2], *four_bars[3:])})
+    if case in {"recross", "wrong_peak"}:
+        events = []
+        for event in top_stream.events:
+            if event.event_type == "chart" and event.pattern_id == "chart.double_top":
+                if case == "recross" and event.status == "confirmed":
+                    recross = four_bars[-1].close_time
+                    event = event.model_copy(
+                        update={"signal_at": recross, "confirmation_at": recross}
+                    )
+                if case == "wrong_peak":
+                    event = event.model_copy(update={"first_price": Decimal(99)})
+            events.append(event)
+        top_stream = top_stream.model_copy(update={"events": tuple(events)})
+    snapshot = WatchSnapshot(
+        asset="BTC",
+        symbol="BTCUSDT",
+        as_of=None,
+        server_time=server,
+        cutoff=server - WATCH_SAFETY_LAG,
+        observable_at=server,
+        series=(source.series[0].model_copy(update={"candles": ()}), four, hour),
+    )
+    evidence = CryptoPatternEvidence(
+        asset="BTC",
+        run_date=server.date(),
+        catalog=PatternCatalogEvidence(),
+        streams=(top_stream, evaluate_stream(watch_stream("BTC", hour, server))),
+    )
+    state = _state(snapshot, None)
+    state["trade_date"] = server.date().isoformat()
+    state["crypto_pattern_evidence"] = evidence.model_dump_json()
+    state["crypto_pattern_report"] = evidence.summary().model_dump_json()
+
+    reference = nearest_neckline(snapshot, "en")
+    report = structured_parts(state, "en")[0][2][0][2]
+
+    assert reference is not None and reference.level == native_level
+    if native_level == 90:
+        assert reference.reaction_start == four_bars[-3].close_time + timedelta(milliseconds=1)
+    kind = "4h double-top" if report_level == 90 else "1h double-bottom"
+    assert f"{kind} neckline {report_level}; Finalized 1h close {close}" in report

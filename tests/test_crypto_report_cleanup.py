@@ -1,5 +1,6 @@
 import copy
 import re
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 
@@ -8,8 +9,15 @@ import pytest
 from tests.crypto_watch_fixtures import watch_wire as watch_wire
 from tradingagents.crypto_report import without_json_dumps
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
-from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchRequest, WatchSnapshot
+from tradingagents.dataflows.crypto_watch_models import (
+    WatchCondition,
+    WatchDecision,
+    WatchRequest,
+    WatchSnapshot,
+)
 from tradingagents.dataflows.crypto_watch_report import render_watch_details
+from tradingagents.report_futures_observation import render_4h_progress
+from tradingagents.report_language import ReportLanguage
 from tradingagents.reporting import write_report_tree
 from tradingagents.spot_plan import render_spot_plan
 
@@ -53,6 +61,70 @@ def test_trader_bias_projection_is_idempotent_and_stock_is_unchanged(action: str
     assert render_spot_plan({"asset_type": "stock"}, text, "Trader") == text
 
 
+@pytest.mark.parametrize(
+    "language", [None, "en", "vi"], ids=["details", "progress-en", "progress-vi"]
+)
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("1564.01", "1567.77", "1564.01", "3.76"),
+        ("1564.001", "1564.01", "1564.00", "<0.01"),
+        ("1564.009999999999999999999999", "1564.01", "1564.01", "<0.01"),
+        ("1564.010000000000000000000001", "1564.01", "1564.01", "<0.01"),
+        ("1564.010000000000000000000000", "1564.01", "1564.01", ""),
+    ],
+)
+def test_watch_condition_separates_observed_relation_from_requirement(
+    language: ReportLanguage | None, case: tuple[str, str, str, str]
+) -> None:
+    raw_observed, raw_threshold, shown_observed, gap = case
+    observed, threshold = Decimal(raw_observed), Decimal(raw_threshold)
+    above = observed > threshold
+    condition = WatchCondition(
+        interval="4h",
+        name="short:close_below_ema20" if above else "long:close_above_ema20",
+        observed=observed,
+        comparison="<" if above else ">",
+        threshold=threshold,
+        met=False,
+        as_of=datetime(2026, 12, 18, tzinfo=UTC),
+    )
+    decision = WatchDecision(
+        asset="ETH",
+        symbol="ETHUSDT",
+        as_of=None,
+        cutoff=None,
+        observable_at=None,
+        reasons=("missing_setup",),
+        conditions=(condition,),
+    )
+
+    if language is None:
+        text = render_watch_details(decision)
+        assert "MISSING" in text
+    else:
+        text = "\n".join(render_4h_progress(decision, language))
+        assert "0/1" in text
+
+    observed_label, required_label = (
+        ("quan sát", "yêu cầu") if language == "vi" else ("observed", "required")
+    )
+    marker = "≈" if observed != Decimal(shown_observed) else ""
+    assert f"{observed_label}: {marker}{shown_observed};" in text
+    assert f"{required_label}: {condition.comparison} {raw_threshold};" in text
+    if gap:
+        relation = (
+            ("cao hơn ngưỡng" if above else "thấp hơn ngưỡng")
+            if language == "vi"
+            else ("above threshold" if above else "below threshold")
+        )
+        assert relation in text and gap in text
+    else:
+        assert ("bằng đúng ngưỡng" if language == "vi" else "exactly equal to threshold") in text
+        assert "<0.01" not in text
+    assert not re.search(r"\.\d{21,}", text)
+
+
 def test_futures_display_rounding_preserves_exact_sidecar(watch_wire, tmp_path: Path) -> None:
     from tradingagents.dataflows.crypto_watch import collect_watch
 
@@ -63,7 +135,7 @@ def test_futures_display_rounding_preserves_exact_sidecar(watch_wire, tmp_path: 
     condition = decision.conditions[0].model_copy(update={"observed": precise})
     decision = decision.model_copy(update={"conditions": (condition, *decision.conditions[1:])})
     report = render_watch_details(decision)
-    number = re.search(rf"{re.escape(condition.name)}: ([^ ]+)", report)
+    number = re.search(rf"{re.escape(condition.name)}: observed: ≈([^;]+);", report)
     assert number is not None
     assert Decimal(number.group(1)) == Decimal("123.457")
     assert decision.conditions[0].observed == precise

@@ -127,11 +127,11 @@ def render_wait_scenarios(
                 language,
                 "Range reactions — research only; nearest reference first (not a fixed order). "
                 "Lower support is not a Short entry; upper resistance is not a Long entry. "
-                "Only the latest finalized 1h candle is checked; earlier reactions and retests "
+                "For these rolling levels, only the latest finalized 1h candle is checked; earlier reactions and retests "
                 "are not tracked. No validated signal or assumed fill.",
                 "Phản ứng tại biên — chỉ nghiên cứu; mốc gần nhất trước (không phải thứ tự lệnh). "
                 "Hỗ trợ dưới không phải điểm vào Short; kháng cự trên không phải điểm vào Long. "
-                "Chỉ kiểm tra nến 1h đã đóng mới nhất; không theo dõi phản ứng trước hay retest. "
+                "Với các mốc cuốn chiếu này, chỉ kiểm tra nến 1h đã đóng mới nhất; không theo dõi phản ứng trước hay retest. "
                 "Không phải tín hiệu đã kiểm chứng, không giả định khớp lệnh.",
             )
         )

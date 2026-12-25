@@ -95,8 +95,10 @@ def test_frozen_level_summary_uses_current_close_streak_and_eligible_mark(
     baseline = decision_summary(state, language)
 
     summary = structured_parts(state, language, context=context)[0][2][0][2]
+    reaction_heading = "Phản ứng gần đây" if language == "vi" else "Recent reactions"
 
     if latest_side is None:
+        assert reaction_heading not in summary
         assert summary.endswith(baseline)
         old = summary[: -len(baseline)]
         assert "non_contiguous_1h_history" in old
@@ -121,6 +123,9 @@ def test_frozen_level_summary_uses_current_close_streak_and_eligible_mark(
     assert f": {len(closes)}." in resistance
     assert closes[-1] in old and bars[-1].close_time.astimezone(UTC).isoformat() in old
     if closes[0] == "46147.10":
+        reaction = next(line for line in summary.splitlines() if reaction_heading in line)
+        assert ("1 lần bật lên" if language == "vi" else "1 bounce (") in reaction
+        assert ("1 lần bị từ chối" if language == "vi" else "1 rejection (") in reaction
         assert "touched_returned" in support
         assert "46147.10" in old.split(support, 1)[1].split("47470.60:", 1)[0]
         assert ("trên hỗ trợ" if language == "vi" else "above support") + " 45677.20" in baseline

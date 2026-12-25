@@ -5,6 +5,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.dataflows.crypto_watch_models import WatchDecision
+from tradingagents.report_futures_observation import render_4h_progress
 from tradingagents.report_language import ReportLanguage, label
 from tradingagents.report_measurements import ReportContext
 from tradingagents.spot_decision import SpotAction, SpotDecision
@@ -23,6 +24,7 @@ def render_watch_hierarchy(watch: WatchDecision, language: ReportLanguage) -> li
         f"- {label(language, '1d trend', 'Xu hướng 1d')}: {watch.bias}",
         f"- {label(language, '4h setup/rebound', 'Thiết lập/nhịp hồi 4h')}: {watch.setup}",
         f"- {label(language, '1h trigger', 'Kích hoạt 1h')}: {watch.trigger}",
+        *render_4h_progress(watch, language),
     ]
 
 

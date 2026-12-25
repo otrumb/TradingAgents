@@ -5,13 +5,39 @@ from decimal import Decimal
 
 from tradingagents.report_language import ReportLanguage, label
 
-from .crypto_watch_models import WatchDecision
+from .crypto_watch_models import WatchCondition, WatchDecision
 from .crypto_watch_scenario_models import HypotheticalOutcome
 
 
 def _number(value: Decimal | None) -> str:
     """Round display only, retaining small rates with six significant digits."""
     return format(value, ".6g") if value is not None else "unavailable"
+
+
+def _condition_number(value: Decimal) -> str:
+    text = _number(value)
+    return f"≈{text}" if Decimal(text) != value else text
+
+
+def render_watch_condition(condition: WatchCondition, language: ReportLanguage) -> str:
+    """Keep the required check separate from the relation of the unrounded values."""
+    observed, threshold = condition.observed, condition.threshold
+    if observed == threshold:
+        relation = label(language, "exactly equal to threshold", "bằng đúng ngưỡng")
+    else:
+        side = (
+            label(language, "above threshold", "cao hơn ngưỡng")
+            if observed > threshold
+            else label(language, "below threshold", "thấp hơn ngưỡng")
+        )
+        gap = abs(observed - threshold)
+        distance = "<0.01" if gap < Decimal("0.01") else _condition_number(gap)
+        relation = f"{side}; {label(language, 'gap', 'chênh lệch')} {distance}"
+    return (
+        f"{label(language, 'observed', 'quan sát')}: {_condition_number(observed)}; "
+        f"{label(language, 'required', 'yêu cầu')}: "
+        f"{condition.comparison} {_condition_number(threshold)}; {relation}"
+    )
 
 
 def _timestamp(value: datetime | None) -> str:
@@ -54,8 +80,7 @@ def render_watch_details(decision: WatchDecision) -> str:
         )
     for condition in decision.conditions:
         lines.append(
-            f"{condition.interval} {condition.name}: {_number(condition.observed)} "
-            f"{condition.comparison} {_number(condition.threshold)}; "
+            f"{condition.interval} {condition.name}: {render_watch_condition(condition, 'en')}; "
             f"{'met' if condition.met else 'MISSING'}; as_of={condition.as_of.isoformat()}"
         )
     plan = decision.hypothetical
