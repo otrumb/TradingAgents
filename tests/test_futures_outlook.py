@@ -121,14 +121,33 @@ class FakeModel:
 class RetryModel:
     responses: list[JsonValue]
     calls: int = 0
+    prompt: str = ""
 
     def with_structured_output(self, schema: type[FuturesReferenceOutlook]) -> "RetryModel":
         return self
 
     def invoke(self, prompt: str) -> JsonValue:
+        self.prompt = prompt
         response = self.responses[self.calls]
         self.calls += 1
         return response
+
+
+def test_invocation_includes_available_contract_and_exact_watch_evidence() -> None:
+    source = snapshot()
+    decision = evaluate_watch(source)
+    model = RetryModel([payload(source, "balanced")])
+
+    generate_futures_outlook(source, decision, model)
+
+    instructions, evidence = model.prompt.rsplit("\n", 1)
+    assert evidence == prepare_outlook_input(source, decision).model_dump_json()
+    assert "status=available" in instructions
+    assert "provenance.generation=structured_llm" in instructions
+    assert "unavailable_reason=null" in instructions
+    assert "primary_scenario.leaning" in instructions
+    assert "counter_scenario.leaning" in instructions
+    assert "weakening_invalidation" in instructions
 
 
 @pytest.mark.parametrize("leaning", ["short_leaning", "balanced"])

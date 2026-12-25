@@ -117,15 +117,22 @@ def outlook_prompt(evidence: OutlookInput) -> str:
     """Serialize exact Decimal evidence without exposing hypothetical execution plans."""
     return (
         f"{NO_EXTERNAL_TOOLS}\n"
-        "Produce a FuturesReferenceOutlook reference explanation only. Copy asset, symbol, "
-        "as_of and watch_action exactly. Never override deterministic watch action. WAIT "
-        "allows long_leaning, short_leaning or explicit balanced. Include primary and counter "
-        "scenarios, strengthening and weakening/invalidation citations. Copy cited conditions "
-        "exactly, including interval, name, comparison, observed, threshold, met and as_of. "
+        "Return a reference-only FuturesReferenceOutlook with status=available, "
+        "provenance.generation=structured_llm and unavailable_reason=null. Copy asset, symbol, "
+        "as_of and watch_action exactly from evidence. as_of must be non-null.\n"
+        "For wait, leaning may be long_leaning, short_leaning or balanced. For consider_long "
+        "use long_leaning; for consider_short use short_leaning. Never change watch_action.\n"
+        "Include primary_scenario and counter_scenario, each with at least one condition in "
+        "conditions. primary_scenario.leaning must match leaning. For long_leaning or "
+        "short_leaning, counter_scenario.leaning must be the opposite direction. "
+        "Keep the outlook and both scenario rationales concise and nonblank.\n"
+        "Include at least one condition in each of strengthening and weakening_invalidation. "
+        "Copy every cited condition exactly from evidence, including interval, name, comparison, "
+        "observed, threshold, met and as_of. Copy missing_evidence reason codes in order, "
+        "unchanged. Choose review_point from next_1h_close, next_4h_close, next_1d_close or "
+        "evidence_refresh, never unavailable.\n"
         "Thresholds are evidence conditions only. No orders, entry, stop, target, quantity, "
-        "leverage or probability fields. Preserve missing_evidence reason codes. "
-        "Use status available and provenance generation structured_llm.\n"
-        + evidence.model_dump_json()
+        "leverage or probability fields.\n" + evidence.model_dump_json()
     )
 
 
