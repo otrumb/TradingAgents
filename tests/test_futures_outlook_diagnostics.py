@@ -12,6 +12,10 @@ from tradingagents.agents.futures_outlook import (
     generate_futures_outlook,
 )
 from tradingagents.agents.outlook_diagnostics import outlook_failure_detail
+from tradingagents.agents.outlook_validation_diagnostics import (
+    OutlookValidationIssue,
+    outlook_validation_issues,
+)
 from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
@@ -284,9 +288,102 @@ def test_legacy_diagnostic_round_trips_without_new_fields():
                 "stage": "parse_error",
                 "exception_class": "ValidationError",
                 "finish_reason": "tool_calls",
-                "validation_issues": [{"path": "$", "code": "value_error"}],
+                "validation_issues": [
+                    {"path": "$", "code": "value_error"},
+                    {"path": "$", "code": "value_error", "reason": "available_content"},
+                ],
             },
         ],
     }
     diagnostic = OutlookGenerationDiagnostic.model_validate(legacy)
     assert diagnostic.model_dump(mode="json") == legacy
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"leaning": "unavailable"}, ("leaning_unavailable", "primary_leaning_mismatch")),
+        ({"as_of": None}, ("as_of_missing",)),
+        ({"primary_scenario": None}, ("primary_scenario_missing",)),
+        ({"counter_scenario": None}, ("counter_scenario_missing",)),
+        ({"leaning": "balanced"}, ("primary_leaning_mismatch",)),
+        ({"strengthening": []}, ("strengthening_empty",)),
+        ({"weakening_invalidation": []}, ("weakening_invalidation_empty",)),
+        ({"review_point": "unavailable"}, ("review_point_unavailable",)),
+        ({"provenance": {"generation": "unavailable"}}, ("generation_not_structured_llm",)),
+        ({"unavailable_reason": "generation_failed"}, ("unavailable_reason_present",)),
+        (
+            {
+                "as_of": None,
+                "primary_scenario": None,
+                "counter_scenario": None,
+                "strengthening": [],
+                "watch_action": "consider_long",
+            },
+            (
+                "as_of_missing",
+                "primary_scenario_missing",
+                "counter_scenario_missing",
+                "strengthening_empty",
+            ),
+        ),
+    ],
+)
+def test_available_prerequisites(changes, expected):
+    invalid = {**payload(snapshot()), **changes, "rationale": SECRET}
+    with pytest.raises(ValidationError) as failure:
+        FuturesReferenceOutlook.model_validate(invalid)
+    (issue,) = outlook_validation_issues(failure.value)
+    assert issue.model_dump(mode="json") == {
+        "path": "$",
+        "code": "value_error",
+        "reason": "available_content",
+        "violations": list(expected),
+    }
+    assert OutlookValidationIssue.model_validate_json(issue.model_dump_json()) == issue
+
+    with pytest.raises(ValidationError) as mismatch:
+        FuturesReferenceOutlook.model_validate({**invalid, "symbol": "ETHUSDT"})
+    assert [i.reason for i in outlook_validation_issues(mismatch.value)] == ["symbol_mismatch"]
+
+
+@pytest.mark.parametrize("details", [(SECRET,), ("as_of_missing",) * 2, ("as_of_missing",) * 11])
+def test_untrusted_available_details(details):
+    with pytest.raises(ValidationError) as rejected:
+        OutlookValidationIssue(
+            code="value_error", path="$", reason="available_content", violations=details
+        )
+    assert SECRET not in str(rejected.value)
+    with pytest.raises(ValidationError) as failure:
+        FuturesReferenceOutlook.model_validate({**payload(snapshot()), "as_of": None})
+    cause = failure.value.errors()[0]["ctx"]["error"]
+    cause.violations = details
+    assert outlook_validation_issues(failure.value)[0].model_dump() == {
+        "code": "value_error",
+        "path": "$",
+        "reason": "available_content",
+    }
+
+
+def test_context_cannot_supply_available_details():
+    cause = ContextContractError(field="available outlook content")
+    error = ValidationError.from_exception_data(
+        "FuturesReferenceOutlook",
+        [
+            {
+                "type": "value_error",
+                "loc": (),
+                "input": SECRET,
+                "ctx": {"error": cause, "violations": ("as_of_missing",), "secret": SECRET},
+            }
+        ],
+    )
+    assert outlook_validation_issues(error)[0].model_dump() == {
+        "code": "value_error",
+        "path": "$",
+        "reason": "available_content",
+    }
+    with pytest.raises(ValidationError):
+        OutlookValidationIssue(
+            code="value_error", path="$", reason="symbol_mismatch", violations=("as_of_missing",)
+        )

@@ -156,7 +156,14 @@ def test_real_root_parse_error_persists_only_allowlisted_reason(
                 "stage": "parse_error",
                 "exception_class": "ValidationError",
                 "finish_reason": "tool_calls",
-                "validation_issues": [{"path": "$", "code": "value_error", "reason": reason}],
+                "validation_issues": [
+                    {
+                        "path": "$",
+                        "code": "value_error",
+                        "reason": reason,
+                        **({"violations": ["as_of_missing"]} if key == "as_of" else {}),
+                    }
+                ],
             }
         ]
         * 2,

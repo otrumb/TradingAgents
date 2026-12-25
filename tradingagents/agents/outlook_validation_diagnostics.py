@@ -16,6 +16,8 @@ from pydantic import (
 from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_watch_models import WatchCondition
 from tradingagents.dataflows.futures_outlook_models import (
+    AvailableContentError,
+    AvailableViolation,
     FuturesReferenceOutlook,
     OutlookProvenance,
     OutlookScenario,
@@ -46,6 +48,7 @@ ErrorCode = Literal[
     "json_invalid",
 ]
 _ERROR_CODES = frozenset(get_args(ErrorCode))
+_VIOLATIONS = get_args(AvailableViolation)
 MAX_VALIDATION_ISSUES = 8
 
 OutlookValidationReason = Literal[
@@ -92,6 +95,7 @@ class OutlookValidationIssue(BaseModel):
     code: ErrorCode
     path: str | None = None
     reason: OutlookValidationReason | None = None
+    violations: tuple[AvailableViolation, ...] = ()
 
     @field_validator("path")
     @classmethod
@@ -104,6 +108,11 @@ class OutlookValidationIssue(BaseModel):
     def root_reason_only(self) -> Self:
         if self.reason is not None and (self.path, self.code) != ("$", "value_error"):
             raise ValueError("Outlook reason requires a root value error")
+        if self.violations and (
+            self.reason != "available_content"
+            or self.violations != tuple(v for v in _VIOLATIONS if v in self.violations)
+        ):
+            raise ValueError("Invalid available content violations")
         return self
 
     @model_serializer(mode="wrap")
@@ -111,6 +120,8 @@ class OutlookValidationIssue(BaseModel):
         data = handler(self)
         if self.reason is None:
             data.pop("reason", None)
+        if not self.violations:
+            data.pop("violations", None)
         return data
 
 
@@ -129,13 +140,24 @@ def outlook_validation_issues(exc: Exception) -> tuple[OutlookValidationIssue, .
             location = tuple(None if type(part) is int else part for part in error["loc"])
             path = _PATHS.get(location)
         reason = None
+        violations: tuple[AvailableViolation, ...] = ()
         if code == "value_error" and error["loc"] == ():
             cause = error.get("ctx", {}).get("error")
-            if type(cause) is ContextContractError:
+            if type(cause) is AvailableContentError:
+                reason = "available_content"
+                details = getattr(cause, "violations", None)
+                if (
+                    type(details) is tuple
+                    and len(details) <= len(_VIOLATIONS)
+                    and all(type(item) is str for item in details)
+                    and details == tuple(v for v in _VIOLATIONS if v in details)
+                ):
+                    violations = details
+            elif type(cause) is ContextContractError:
                 field = getattr(cause, "field", None)
                 if type(field) is str:
                     reason = _ROOT_REASONS.get(field)
-        issue = OutlookValidationIssue(code=code, path=path, reason=reason)
+        issue = OutlookValidationIssue(code=code, path=path, reason=reason, violations=violations)
         if issue not in issues:
             issues.append(issue)
         if len(issues) == MAX_VALIDATION_ISSUES:

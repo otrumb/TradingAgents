@@ -18,6 +18,24 @@ UnavailableReason = Literal[
     "unsupported_provider", "generation_failed", "validation_failed", "semantic_mismatch"
 ]
 Text = Annotated[str, Field(min_length=1, pattern=r"\S")]
+AvailableViolation = Literal[
+    "leaning_unavailable",
+    "as_of_missing",
+    "primary_scenario_missing",
+    "counter_scenario_missing",
+    "primary_leaning_mismatch",
+    "strengthening_empty",
+    "weakening_invalidation_empty",
+    "review_point_unavailable",
+    "generation_not_structured_llm",
+    "unavailable_reason_present",
+]
+
+
+class AvailableContentError(ContextContractError):
+    def __init__(self, violations: tuple[AvailableViolation, ...]) -> None:
+        super().__init__(field="available outlook content")
+        self.violations = violations
 
 
 class OutlookScenario(FrozenModel):
@@ -60,25 +78,39 @@ class FuturesReferenceOutlook(FrozenModel):
             raise ContextContractError(field="outlook symbol")
         match self.status:
             case "available":
+                violations: list[AvailableViolation] = []
+                if self.leaning == "unavailable":
+                    violations.append("leaning_unavailable")
+                if self.as_of is None:
+                    violations.append("as_of_missing")
+                if self.primary_scenario is None:
+                    violations.append("primary_scenario_missing")
+                if self.counter_scenario is None:
+                    violations.append("counter_scenario_missing")
                 if (
-                    self.leaning == "unavailable"
-                    or self.as_of is None
-                    or self.primary_scenario is None
-                    or self.counter_scenario is None
-                    or self.primary_scenario.leaning != self.leaning
-                    or not self.strengthening
-                    or not self.weakening_invalidation
-                    or self.review_point == "unavailable"
-                    or self.provenance.generation != "structured_llm"
-                    or self.unavailable_reason is not None
+                    self.primary_scenario is not None
+                    and self.primary_scenario.leaning != self.leaning
                 ):
-                    raise ContextContractError(field="available outlook content")
+                    violations.append("primary_leaning_mismatch")
+                if not self.strengthening:
+                    violations.append("strengthening_empty")
+                if not self.weakening_invalidation:
+                    violations.append("weakening_invalidation_empty")
+                if self.review_point == "unavailable":
+                    violations.append("review_point_unavailable")
+                if self.provenance.generation != "structured_llm":
+                    violations.append("generation_not_structured_llm")
+                if self.unavailable_reason is not None:
+                    violations.append("unavailable_reason_present")
+                if violations:
+                    raise AvailableContentError(tuple(violations))
                 expected = {"consider_long": "long_leaning", "consider_short": "short_leaning"}
                 if self.watch_action in expected and self.leaning != expected[self.watch_action]:
                     raise ContextContractError(field="outlook watch action override")
                 opposite = {"long_leaning": "short_leaning", "short_leaning": "long_leaning"}
                 if (
                     self.leaning in opposite
+                    and self.counter_scenario is not None
                     and self.counter_scenario.leaning != opposite[self.leaning]
                 ):
                     raise ContextContractError(field="outlook counter scenario")
