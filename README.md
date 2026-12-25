@@ -213,6 +213,20 @@ tradingagents --ticker NVDA --date 2026-09-23 --analysts market,news,fundamental
 ```
 Each flag skips only its own question. Run without a terminal, a missing answer stops the run before it starts and names the flag or variable to set.
 
+### Rule-only Futures Watch
+
+```bash
+python -m cli.futures_watch BTC
+python -m cli.futures_watch ETH --lang vi
+python -m cli.futures_watch SOL --lang en --details
+```
+
+Runs once against public Binance USD-M perpetual data. The compact summary shows the decision, localized WAIT reason, 4h Long/Short check counts, per-timeframe data quality, and elapsed time. Nominal candle close boundaries use UTC in English (`--lang en`, the default) and ICT (UTC+7) in Vietnamese (`--lang vi`). `--details` adds exact UTC candle timestamps, cutoff and observation time, plus per-condition and hypothetical diagnostics in English.
+
+The latest finalized 1h close is shown whenever 1h data is healthy, even without a confirmed neckline. The summary shows rolling thresholds from the prior 20 candles and the nearest confirmed double-bottom neckline from eligible 4h/1h data, if present. Distance percentages are absolute differences from the close, divided by each level. For up to four recent contiguous 1h candles after confirmation, only observed reaction categories are listed; zero observed events, missing data, and waiting for the first finalized candle are distinct. These are observations, not signals or entry instructions. All context comes from the same run and contract: no Spot requests, saved-report reads, API keys, LLMs, full analysis, journal or portfolio updates, report writes, or scheduling.
+
+Exit codes: `0` for healthy data (including WAIT), `1` for degraded data, `2` for invalid arguments.
+
 ### Daily crypto paper observation
 
 This schedule is for research observation only. It saves reports and journal entries, but places no orders: do not pass `--portfolio`. It uses the live CLI once per ticker because backtest multi-ticker mode is not a substitute for live observation.
