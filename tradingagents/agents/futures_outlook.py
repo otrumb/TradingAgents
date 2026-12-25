@@ -24,7 +24,6 @@ from tradingagents.agents.outlook_structured import (
 )
 from tradingagents.agents.state import AgentState
 from tradingagents.agents.structured import (
-    NO_EXTERNAL_TOOLS,
     bind_structured,
     invoke_structured,
 )
@@ -118,7 +117,12 @@ def create_futures_outlook(
 def outlook_prompt(evidence: OutlookInput) -> str:
     """Serialize exact Decimal evidence without exposing hypothetical execution plans."""
     return (
-        f"{NO_EXTERNAL_TOOLS}\n"
+        "Use only the evidence provided in this prompt. Do not call external data tools, "
+        "search the web, or fetch market data.\n"
+        "If the FuturesReferenceOutlook tool is supplied, call it with the outlook as its "
+        "arguments. It only formats the output; it does not fetch data. Call no other tools. "
+        "If the tool is not supplied, return only a JSON object matching the "
+        "FuturesReferenceOutlook schema. Do not respond with standalone prose or Markdown.\n"
         "Return a reference-only FuturesReferenceOutlook with status=available, "
         "provenance.generation=structured_llm and unavailable_reason=null. Copy asset, symbol, "
         "as_of and watch_action exactly from evidence. as_of must be non-null.\n"

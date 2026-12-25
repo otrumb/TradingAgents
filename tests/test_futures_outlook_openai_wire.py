@@ -1,6 +1,7 @@
 import json
+from dataclasses import replace
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 import httpx
 import pytest
@@ -15,6 +16,7 @@ from tradingagents.dataflows.futures_outlook_models import (
     prepare_outlook_input,
 )
 from tradingagents.graph.futures_outlook import create_futures_outlook_node
+from tradingagents.llm_clients import capabilities
 from tradingagents.llm_clients.factory import create_tier_client
 from tradingagents.llm_clients.openai_client import LocalCompatibleChatOpenAI
 from tradingagents.reporting import write_report_tree
@@ -23,10 +25,23 @@ MODEL: Final = "opencode-9r"
 BASE_URL: Final = "https://outlook.invalid/v1"
 
 
-@pytest.mark.parametrize("returns_tool", [False, True], ids=["stop-without-tools", "tool-call"])
+@pytest.mark.parametrize("case", ["stop-without-tools", "tool-call", "json-object", "json-schema"])
 def test_outlook_chat_completions_wire_and_sidecar(
-    returns_tool: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    case: Literal["stop-without-tools", "tool-call", "json-object", "json-schema"],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
+    returns_tool = case == "tool-call"
+    json_format = {"json-object": "json_object", "json-schema": "json_schema"}.get(case)
+    if json_format is not None:
+        monkeypatch.setitem(
+            capabilities._BY_ID,
+            MODEL,
+            replace(
+                capabilities.get_capabilities(MODEL),
+                preferred_structured_method="json_mode" if case == "json-object" else "json_schema",
+            ),
+        )
     source = snapshot()
     decision = evaluate_watch(source)
     state: AgentState = {
@@ -36,7 +51,10 @@ def test_outlook_chat_completions_wire_and_sidecar(
         "crypto_futures_watch_evidence": source.model_dump_json(),
     }
     arguments = payload(source)
-    message: dict[str, JsonValue] = {"role": "assistant", "content": "unstructured reply"}
+    message: dict[str, JsonValue] = {
+        "role": "assistant",
+        "content": json.dumps(arguments) if json_format is not None else "unstructured reply",
+    }
     if returns_tool:
         message = {
             "role": "assistant",
@@ -87,34 +105,47 @@ def test_outlook_chat_completions_wire_and_sidecar(
         update = create_futures_outlook_node(create_futures_outlook(llm))(state)
     write_report_tree({**state, **update}, "BTC-USD", tmp_path)
 
+    structured_reply = returns_tool or json_format is not None
     assert [(request.method, str(request.url)) for request in requests] == [
         ("POST", f"{BASE_URL}/chat/completions")
-    ] * (1 if returns_tool else 2)
+    ] * (1 if structured_reply else 2)
     wire, *retries = [json.loads(request.content) for request in requests]
     assert all(retry == wire for retry in retries)
     assert wire["model"] == MODEL
     assert wire["stream"] is False
-    assert wire["parallel_tool_calls"] is False
     assert "tool_choice" not in wire
-    assert "response_format" not in wire
     (message_sent,) = wire["messages"]
     assert message_sent["role"] == "user"
-    assert json.loads(message_sent["content"].rsplit("\n", 1)[-1]) == json.loads(
+    instructions, evidence = message_sent["content"].rsplit("\n", 1)
+    assert json.loads(evidence) == json.loads(
         prepare_outlook_input(source, decision).model_dump_json()
     )
-    (tool,) = wire["tools"]
-    assert tool["type"] == "function"
-    assert tool["function"]["name"] == "FuturesReferenceOutlook"
-    parameters = tool["function"]["parameters"]
-    assert parameters["type"] == "object"
-    assert parameters["additionalProperties"] is False
-    assert set(parameters["properties"]) == set(FuturesReferenceOutlook.model_fields)
-    assert set(parameters["required"]) == set(FuturesReferenceOutlook.model_fields)
+    if json_format is None:
+        assert wire["parallel_tool_calls"] is False
+        assert "response_format" not in wire
+        (tool,) = wire["tools"]
+        assert tool["type"] == "function"
+        assert tool["function"]["name"] == "FuturesReferenceOutlook"
+        assert tool["function"]["name"] in instructions
+        parameters = tool["function"]["parameters"]
+    else:
+        assert "tools" not in wire
+        assert "parallel_tool_calls" not in wire
+        assert wire["response_format"]["type"] == json_format
+        assert "json" in instructions.lower().split()
+        parameters = (
+            wire["response_format"]["json_schema"]["schema"] if case == "json-schema" else None
+        )
+    if parameters is not None:
+        assert parameters["type"] == "object"
+        assert parameters["additionalProperties"] is False
+        assert set(parameters["properties"]) == set(FuturesReferenceOutlook.model_fields)
+        assert set(parameters["required"]) == set(FuturesReferenceOutlook.model_fields)
 
     sidecar = tmp_path / "evidence" / "crypto_futures_outlook_diagnostic.json"
     diagnostic = json.loads(sidecar.read_text(encoding="utf-8"))
     outlook = json.loads(update["crypto_futures_outlook_data"])
-    if returns_tool:
+    if structured_reply:
         assert diagnostic == {"outcome": "no_details", "failures": []}
         assert outlook == arguments
     else:
