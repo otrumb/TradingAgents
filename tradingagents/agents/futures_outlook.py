@@ -55,6 +55,8 @@ def log_outlook_failure(stage: str, exc: Exception) -> None:
 
 def _log_failure_detail(detail: OutlookFailureDetail) -> None:
     suffix = f" finish_reason={detail.finish_reason}" if detail.finish_reason is not None else ""
+    if detail.tool_call_evidence is not None:
+        suffix += f" tool_call_evidence={detail.tool_call_evidence}"
     if detail.validation_issues:
         suffix += " validation_issues=" + ",".join(
             f"{issue.path or '<unknown>'}:{issue.code}"

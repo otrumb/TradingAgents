@@ -173,6 +173,77 @@ def test_real_root_parse_error_persists_only_allowlisted_reason(
     assert all(record.exc_info is None for record in caplog.records)
 
 
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        (AIMessage(content=SECRET), "tool_calls_absent"),
+        (
+            AIMessage(
+                content="",
+                invalid_tool_calls=[
+                    {"name": SECRET, "args": SECRET, "error": SECRET, "id": SECRET}
+                ],
+            ),
+            "invalid_tool_calls",
+        ),
+        (
+            AIMessage(
+                content="", tool_calls=[{"name": SECRET, "args": {SECRET: SECRET}, "id": SECRET}]
+            ),
+            "tool_calls_present_unparsed",
+        ),
+        (AIMessage(content="", additional_kwargs={"tool_calls": SECRET}), "no_evidence"),
+    ],
+)
+def test_missing_output_evidence(raw, code, outlook_state, caplog):
+    envelope: OutlookEnvelope = {"raw": raw, "parsed": None, "parsing_error": None}
+    model = EnvelopeModel(iter([envelope, envelope]))
+    diagnostic = create_futures_outlook(model)(outlook_state).diagnostic
+    assert len(model.prompts) == 2
+    assert (
+        diagnostic.model_dump(mode="json")["failures"]
+        == [
+            {
+                "stage": "missing_structured_output",
+                "exception_class": "ValueError",
+                "finish_reason": None,
+                "tool_call_evidence": code,
+            }
+        ]
+        * 2
+    )
+    assert f"tool_call_evidence={code}" in caplog.text
+    assert SECRET not in repr([r.__dict__ for r in caplog.records])
+    assert (
+        OutlookGenerationDiagnostic.model_validate_json(diagnostic.model_dump_json()) == diagnostic
+    )
+
+
+def test_legacy_missing_output_and_evidence_scope():
+    failure = {
+        "stage": "missing_structured_output",
+        "exception_class": "ValueError",
+        "finish_reason": "stop",
+    }
+    legacy = {"outcome": "failed", "failures": [failure]}
+    assert (
+        OutlookGenerationDiagnostic.model_validate_json(json.dumps(legacy)).model_dump(mode="json")
+        == legacy
+    )
+    for stage, code in [
+        ("parse_error", "tool_calls_absent"),
+        ("missing_structured_output", SECRET),
+    ]:
+        with pytest.raises(ValidationError) as rejected:
+            OutlookGenerationDiagnostic.model_validate(
+                {
+                    "outcome": "failed",
+                    "failures": [{**failure, "stage": stage, "tool_call_evidence": code}],
+                }
+            )
+        assert SECRET not in str(rejected.value)
+
+
 @pytest.mark.parametrize("semantic_mismatch", [False, True])
 def test_parsed_envelope_still_requires_semantic_validation(
     semantic_mismatch: bool,
