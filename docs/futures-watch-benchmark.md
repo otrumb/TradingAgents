@@ -1,0 +1,32 @@
+# Futures Watch benchmark (offline)
+
+Use the rule-only baseline to measure coverage and post-cost returns. Keep one-condition near misses separate from baseline trades: they are descriptive cohorts, not a simulated replacement strategy or a causal estimate of removing a gate.
+
+```powershell
+$root = 'D:\path\to\data\futures\um'
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_benchmark --archive-root $root --asset BTC ETH --start 2022-01-01 --end 2026-01-01
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_benchmark --archive-root $root --asset BTC ETH --start 2026-04-01 --end 2026-12-01
+```
+
+Replace `$root` with a local mirror of the [Binance USD-M archive](https://data.binance.vision/?prefix=data/futures/um/). Supply contiguous 1d, 4h and 1h kline ZIPs with their `.CHECKSUM` files. The run above used data starting September 2021 for warmup. January–March 2026 was used in earlier research and is not part of this holdout. `--end` is both the exclusive decision bound and the exclusive outcome cutoff: no trade is scored using bars across the split. The command reads the local archive, verifies it and prints JSON; it does not fetch data or modify reports, portfolio or journal.
+
+- Evaluate the unchanged Watch hourly at `:00:09` UTC with the existing replay cutoff. Score directional baseline decisions and, separately, WAITs with all data healthy and exactly one failed directional condition. Count but do not score cases with an opposing timeframe.
+- Use the exact first eligible 1h open and reject invalid stop geometry. Fixed marks at 4h, 24h and 168h require uninterrupted finalized bars. The stop axis uses the same selected 168h entries, first inclusive invalidation touch with adverse gaps priced at the open, otherwise the final close. No profit target or 2R filter is simulated.
+- Fees are 0.10% round trip, slippage 0.05% per side, and funding an assumed 0.01% debit per 8h in either direction, prorated by closed bars. These are not observed fills or historical funding.
+- Select earliest finishing non-overlapping windows separately per cohort and horizon. Compare combined and per-direction results separately; per-direction samples can overlap across sides. Drawdown is exit-to-exit with constant unit notional against unit initial capital, not a model of leveraged account equity or intratrade drawdown. Fixed-horizon MAE/MFE include any bars after a hypothetical stop.
+
+Inspect candidate, invalid, missing and selected counts before comparing returns. A small positive cohort, especially after scanning multiple gates, is a hypothesis for a new locked test rather than evidence to change live Watch.
+
+## P4.3: compare exits and costs on frozen entries
+
+Save the JSON from the benchmark as `$root\p4-baseline.json` (or use the second window's JSON). Then run:
+
+```powershell
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p43 --archive-root $root --baseline-json "$root\p4-baseline.json" > "$root\p43-baseline.json"
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_p43a_funding --p43-json "$root\p43-baseline.json" --funding-root $root > "$root\p43a-baseline.json"
+```
+
+- The first command replays the frozen baseline 168h stamps and checks parity with the original report. Compare fixed and stop-or-expiry exits at 4/8/12/24/48/72/120/168h on those same entries, separately for combined, Long, and Short cohorts. It does not replay near-miss cohorts or choose a new exit rule.
+- Post-stop recovery uses only bars strictly after the stop bar, through the original 168h window. A touch of the entry price and a profitable 168h close are separate gross measures. A target and stop both reached within one bar have unknown order unless the opening price resolves it. Reaching 1R/2R/3R is a path observation, not a simulated target exit.
+- Supply `p43a-BTCUSDT-funding-wire.json` and `p43a-ETHUSDT-funding-wire.json` as local arrays of exchange funding rows with `symbol`, `fundingTime`, `fundingRate` and exact settlement `markPrice`. Each cost comparison uses identical covered entries. Missing funding slots exclude a row only from that comparison; they do not replace it or change the full zero/proxy report. Coverage can differ by horizon or exit style.
+- Exact funding refers to the recorded signed rate and settlement mark, not to actual fills. The replay assumes the verified 8h schedule, excludes the entry and expiry boundary slots and excludes the entire stop bar because settlement/fill order is unknown. The doubled-cost arm doubles only assumed fees and slippage, not funding.
