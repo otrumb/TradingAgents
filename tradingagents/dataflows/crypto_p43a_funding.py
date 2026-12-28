@@ -3,128 +3,62 @@
 import argparse
 import json
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Context, Decimal, localcontext
 from hashlib import sha256
-from itertools import pairwise
 from pathlib import Path
 from typing import Final, Literal
 
-from pydantic import AwareDatetime, BaseModel, PositiveInt
-
-from .crypto_derivatives_models import Symbol
 from .crypto_funding_repricer import funding_debit
-from .crypto_watch_benchmark import Side, _json_value
-from .crypto_watch_benchmark_scoring import COSTS, HOUR, Stats, _stats
+from .crypto_p43a_funding_input import COHORTS, Exit, Report, Row, Selection, validate_selection
+from .crypto_watch_benchmark import Window, _json_value
+from .crypto_watch_benchmark_scoring import COSTS, ZERO, Stats, _stats
 from .crypto_watch_funding import FundingHistory, FundingReplayError, load_funding_history
 from .crypto_watch_p43 import PROTOCOL, CohortName
 from .crypto_watch_p43_paths import HORIZONS
 
-_COHORTS: Final[tuple[CohortName, ...]] = ("combined", "long", "short")
-_EXITS: Final = ("fixed", "stop_or_horizon")
-_MS: Final = timedelta(milliseconds=1)
-
-
-class _Exit(BaseModel, frozen=True):
-    exit_bar_close: AwareDatetime
-    closed_holding_hours: PositiveInt
-    stopped: bool
-    gross: Decimal
-    proxy_net: Decimal
-
-
-class _Row(BaseModel, frozen=True):
-    stamp: AwareDatetime
-    start: AwareDatetime
-    entry: Decimal
-    direction: Side
-    cohorts: tuple[CohortName, ...]
-    fixed: dict[str, _Exit]
-    stop_or_horizon: dict[str, _Exit]
-
-
-class _Cohort(BaseModel, frozen=True):
-    selected_count: int
-    selected_stamps: tuple[AwareDatetime, ...]
-    parity_168h: Literal[True]
-
-
-class _Symbol(BaseModel, frozen=True):
-    symbol: Symbol
-    cohorts: dict[CohortName, _Cohort]
-    rows: tuple[_Row, ...]
-
-
-class _Report(BaseModel, frozen=True):
-    protocol: str
-    start_inclusive_utc: AwareDatetime
-    end_exclusive_utc: AwareDatetime
-    horizons_hours: tuple[int, ...]
-    proxy_costs: dict[str, str]
-    symbols: tuple[_Symbol, ...]
+_Style = Literal["fixed", "stop_or_horizon"]
+_Arm = Literal["zero", "proxy", "exact_nominal", "exact_double"]
+_EXITS: Final[tuple[_Style, ...]] = ("fixed", "stop_or_horizon")
+_ARMS: Final[tuple[_Arm, ...]] = ("zero", "proxy", "exact_nominal", "exact_double")
+_Arms = dict[_Arm, Decimal]
+_Cell = dict[datetime, _Arms]
 
 
 @dataclass(frozen=True, slots=True)
-class _Arms:
-    zero: Decimal
-    proxy: Decimal
-    exact_nominal: Decimal
-    exact_double: Decimal
-
-
-@dataclass(frozen=True, slots=True)
-class _Comparison:
+class _Coverage:
     selected_count: int
     covered_count: int
     missing_count: int
     covered_stamps: tuple[datetime, ...]
     missing_stamps: tuple[datetime, ...]
-    arms: dict[str, Stats]
 
 
-def _validate_selection(symbol: _Symbol, report: _Report) -> None:
-    if set(symbol.cohorts) != set(_COHORTS) or any(
-        left.stamp >= right.stamp for left, right in pairwise(symbol.rows)
-    ):
-        raise FundingReplayError(f"Invalid P43 cohort names or row order: {symbol.symbol}")
-    for name, cohort in symbol.cohorts.items():
-        stamps = tuple(row.stamp for row in symbol.rows if name in row.cohorts)
-        if stamps != cohort.selected_stamps or len(stamps) != cohort.selected_count:
-            raise FundingReplayError(f"P43 frozen selection mismatch: {symbol.symbol}/{name}")
-    for row in symbol.rows:
-        start = row.stamp.replace(minute=0, second=0, microsecond=0)
-        start += HOUR if row.stamp != start else timedelta(0)
-        if (
-            not report.start_inclusive_utc <= row.stamp < report.end_exclusive_utc
-            or row.stamp.utcoffset() != timedelta(0)
-            or row.start.utcoffset() != timedelta(0)
-            or row.start != start
-            or row.entry <= 0
-            or not row.cohorts
-            or len(set(row.cohorts)) != len(row.cohorts)
-            or not set(row.cohorts) <= {"combined", row.direction}
-        ):
-            raise FundingReplayError(f"Invalid P43 row: {symbol.symbol} {row.stamp}")
-        for horizon in HORIZONS:
-            fixed, active = row.fixed[str(horizon)], row.stop_or_horizon[str(horizon)]
-            for exit in (fixed, active):
-                if (
-                    exit.closed_holding_hours > horizon
-                    or exit.exit_bar_close != start + exit.closed_holding_hours * HOUR - _MS
-                    or exit.exit_bar_close >= report.end_exclusive_utc
-                ):
-                    raise FundingReplayError(
-                        f"Invalid P43 exit interval: {symbol.symbol} {row.stamp}"
-                    )
-            if (
-                fixed.stopped
-                or fixed.closed_holding_hours != horizon
-                or (not active.stopped and active != fixed)
-            ):
-                raise FundingReplayError(f"Invalid P43 exit style: {symbol.symbol} {row.stamp}")
+@dataclass(frozen=True, slots=True)
+class _Comparison(_Coverage):
+    arms: dict[_Arm, Stats]
 
 
-def _price(row: _Row, exit: _Exit, history: FundingHistory) -> _Arms | None:
+@dataclass(frozen=True, slots=True)
+class _Paired:
+    stats: Stats
+    leave_best_out_expectancy: Decimal | None
+
+
+@dataclass(frozen=True, slots=True)
+class _CommonSample(_Coverage):
+    fixed: dict[int, dict[_Arm, Stats]]
+    stop_or_horizon: dict[int, dict[_Arm, Stats]]
+    paired_stop_minus_fixed: dict[int, dict[_Arm, _Paired]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Repricing:
+    cohorts: dict[CohortName, dict[_Style, dict[int, _Comparison]]]
+    common_sample: dict[CohortName, _CommonSample]
+
+
+def _price(row: Row, exit: Exit, history: FundingHistory) -> _Arms | None:
     try:
         debit = funding_debit(
             history,
@@ -138,52 +72,86 @@ def _price(row: _Row, exit: _Exit, history: FundingHistory) -> _Arms | None:
         # On validated exits and loaded history, funding_debit only raises for a missing slot.
         return None
     nominal = COSTS.round_trip_fee + 2 * COSTS.slippage_per_side
-    return _Arms(
-        exit.gross,
-        exit.proxy_net,
-        exit.gross - (nominal + debit),
-        exit.gross - (2 * nominal + debit),
+    return {
+        "zero": exit.gross,
+        "proxy": exit.proxy_net,
+        "exact_nominal": exit.gross - (nominal + debit),
+        "exact_double": exit.gross - (2 * nominal + debit),
+    }
+
+
+def _arm_stats(cell: _Cell, stamps: tuple[datetime, ...]) -> dict[_Arm, Stats]:
+    return {arm: _stats(tuple(cell[stamp][arm] for stamp in stamps)) for arm in _ARMS}
+
+
+def _paired(values: tuple[Decimal, ...]) -> _Paired:
+    leave_best_out = None
+    if len(values) > 1:
+        best = values.index(max(values))
+        leave_best_out = sum(values[:best] + values[best + 1 :], ZERO) / (len(values) - 1)
+    return _Paired(_stats(values), leave_best_out)
+
+
+def _common_sample(
+    selected: tuple[datetime, ...], cells: dict[_Style, dict[int, _Cell]]
+) -> _CommonSample:
+    intersection = set(selected).intersection(
+        *(cell for by_horizon in cells.values() for cell in by_horizon.values())
     )
-
-
-def _summarize(rows: tuple[tuple[datetime, _Arms | None], ...]) -> _Comparison:
-    covered = tuple((stamp, arms) for stamp, arms in rows if arms is not None)
-    missing = tuple(stamp for stamp, arms in rows if arms is None)
-    return _Comparison(
-        len(rows),
+    covered = tuple(stamp for stamp in selected if stamp in intersection)
+    missing = tuple(stamp for stamp in selected if stamp not in intersection)
+    fixed, active = cells["fixed"], cells["stop_or_horizon"]
+    return _CommonSample(
+        len(selected),
         len(covered),
         len(missing),
-        tuple(stamp for stamp, _ in covered),
+        covered,
         missing,
+        {h: _arm_stats(fixed[h], covered) for h in HORIZONS},
+        {h: _arm_stats(active[h], covered) for h in HORIZONS},
         {
-            "zero": _stats(tuple(arms.zero for _, arms in covered)),
-            "proxy": _stats(tuple(arms.proxy for _, arms in covered)),
-            "exact_nominal": _stats(tuple(arms.exact_nominal for _, arms in covered)),
-            "exact_double": _stats(tuple(arms.exact_double for _, arms in covered)),
+            h: {
+                arm: _paired(
+                    tuple(active[h][stamp][arm] - fixed[h][stamp][arm] for stamp in covered)
+                )
+                for arm in _ARMS
+            }
+            for h in HORIZONS
         },
     )
 
 
-def _reprice(
-    symbol: _Symbol, history: FundingHistory
-) -> dict[CohortName, dict[str, dict[int, _Comparison]]]:
+def _reprice(symbol: Selection, history: FundingHistory) -> _Repricing:
     if symbol.symbol != history.symbol:
         raise FundingReplayError(f"Expected {symbol.symbol} funding, got {history.symbol}")
     with localcontext(Context(prec=28)):
-        results: dict[CohortName, dict[str, dict[int, _Comparison]]] = {
-            name: {style: {} for style in _EXITS} for name in _COHORTS
-        }
+        cells: dict[_Style, dict[int, _Cell]] = {style: {} for style in _EXITS}
         for style in _EXITS:
             for horizon in HORIZONS:
-                priced = tuple(
-                    (row, _price(row, getattr(row, style)[str(horizon)], history))
+                cells[style][horizon] = {
+                    row.stamp: arms
                     for row in symbol.rows
-                )
-                for name, cohort in results.items():
-                    cohort[style][horizon] = _summarize(
-                        tuple((row.stamp, arms) for row, arms in priced if name in row.cohorts)
+                    if (arms := _price(row, getattr(row, style)[str(horizon)], history)) is not None
+                }
+        results: dict[CohortName, dict[_Style, dict[int, _Comparison]]] = {}
+        common: dict[CohortName, _CommonSample] = {}
+        for name in COHORTS:
+            selected = symbol.cohorts[name].selected_stamps
+            results[name] = {style: {} for style in _EXITS}
+            for style, by_horizon in cells.items():
+                for horizon, cell in by_horizon.items():
+                    covered = tuple(stamp for stamp in selected if stamp in cell)
+                    missing = tuple(stamp for stamp in selected if stamp not in cell)
+                    results[name][style][horizon] = _Comparison(
+                        len(selected),
+                        len(covered),
+                        len(missing),
+                        covered,
+                        missing,
+                        _arm_stats(cell, covered),
                     )
-    return results
+            common[name] = _common_sample(selected, cells)
+    return _Repricing(results, common)
 
 
 def main() -> None:
@@ -194,13 +162,13 @@ def main() -> None:
     try:
         source = args.p43_json.read_bytes()
         original = json.loads(source)
-        report = _Report.model_validate_json(json.dumps(original), strict=True)
+        report = Report.model_validate_json(json.dumps(original), strict=True)
+        Window(report.start_inclusive_utc, report.end_exclusive_utc)
         symbols = {symbol.symbol for symbol in report.symbols}
         if (
             report.protocol != PROTOCOL
             or report.proxy_costs != COSTS.model_dump(mode="json")
             or report.horizons_hours != HORIZONS
-            or report.start_inclusive_utc >= report.end_exclusive_utc
             or not symbols
             or len(symbols) != len(report.symbols)
             or "p43a_exact_funding" in original
@@ -211,7 +179,7 @@ def main() -> None:
 
         results = []
         for symbol in report.symbols:
-            _validate_selection(symbol, report)
+            validate_selection(symbol, report)
             path = (args.funding_root / f"p43a-{symbol.symbol}-funding-wire.json").resolve()
             digest = sha256(path.read_bytes()).hexdigest()
             history = load_funding_history(path, symbol.symbol)
@@ -227,13 +195,7 @@ def main() -> None:
                         "first_slot_utc": min(history.by_slot, default=None),
                         "last_slot_utc": max(history.by_slot, default=None),
                     },
-                    "cohorts": {
-                        name: {
-                            style: {h: asdict(mark) for h, mark in exits.items()}
-                            for style, exits in cohort.items()
-                        }
-                        for name, cohort in _reprice(symbol, history).items()
-                    },
+                    **asdict(_reprice(symbol, history)),
                 }
             )
     except (OSError, KeyError, ValueError, OverflowError) as exc:
@@ -248,6 +210,10 @@ def main() -> None:
         "A missing held slot excludes the row from all four comparison arms, with no proxy fallback.",
         "costs": "Exact arms subtract signed funding once; only round-trip fee and both sides of "
         "slippage are doubled in exact_double. Zero and proxy use the original P43 row returns.",
+        "common_sample_definition": "Per symbol/cohort, intersect covered stamps across every "
+        "horizon and both exit styles. Paired differences subtract fixed from stop-or-horizon "
+        "for each stamp and arm. Leave-best-out expectancy removes the largest paired difference "
+        "(first stamp on ties); null below two pairs.",
         "symbols": results,
     }
     print(json.dumps(original, default=_json_value, indent=2, sort_keys=True))
