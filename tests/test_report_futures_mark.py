@@ -9,6 +9,7 @@ from tradingagents.dataflows.crypto_models import Asset, CryptoContext, Metric, 
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WATCH_SAFETY_LAG, WatchSnapshot
 from tradingagents.report_decision import decision_summary
+from tradingagents.report_futures_scenarios import scenario_heading
 from tradingagents.report_language import ReportLanguage
 from tradingagents.reporting import write_report_tree
 
@@ -137,9 +138,23 @@ def test_later_mark_compares_both_boundaries_without_changing_report_authority(
     ) in mark
     assert ("not last trade price" if language == "en" else "không phải giá khớp lệnh") in mark
     assert "99999" not in report
-    baseline_lines = [line for line in baseline.splitlines() if not line.startswith(prefix)]
-    report_lines = [line for line in report.splitlines() if not line.startswith(prefix)]
-    assert report_lines[-len(baseline_lines) :] == baseline_lines
+    heading = scenario_heading(language) + "\n"
+    baseline_decision, baseline_detail = baseline.split(heading, 1)
+    decision, scenarios = report.split(heading, 1)
+    observation, detail = scenarios.split("\n\n", 1)
+    assert decision.endswith(baseline_decision)
+    assert mark in detail.splitlines() and mark not in observation
+    assert [line for line in detail.splitlines() if not line.startswith(prefix)] == [
+        line for line in baseline_detail.splitlines() if not line.startswith(prefix)
+    ]
+    finalized = "Finalized 1h close" if language == "en" else "Giá đóng nến 1h đã chốt"
+    unavailable = (
+        "Previous frozen 1h reference: unavailable."
+        if language == "en"
+        else "Mốc 1h cố định từ báo cáo trước: chưa có dữ liệu."
+    )
+    assert f"{finalized} {source.series[2].candles[-1].close:f}." in observation
+    assert unavailable in observation
 
 
 @pytest.mark.parametrize(

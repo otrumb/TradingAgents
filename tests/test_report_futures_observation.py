@@ -126,9 +126,10 @@ def test_neutral_daily_bias_still_reports_both_typed_4h_counts(language: ReportL
 
 
 @pytest.mark.parametrize("language", ["en", "vi"])
-@pytest.mark.parametrize("coverage", ["waiting", "confirming_4h", "bounded", "gap"])
+@pytest.mark.parametrize("coverage", ["waiting", "confirming_4h", "bounded", "gap", "zero"])
 def test_neckline_reactions_use_contiguous_hours_after_4h_close(
-    language: ReportLanguage, coverage: Literal["waiting", "confirming_4h", "bounded", "gap"]
+    language: ReportLanguage,
+    coverage: Literal["waiting", "confirming_4h", "bounded", "gap", "zero"],
 ) -> None:
     source = _snapshot("BTC")
     four_bars = inputs((*reflect((FLAT,) * 147 + TOP), ("110", "115", "105", "111")), "4h").candles
@@ -146,6 +147,8 @@ def test_neckline_reactions_use_contiguous_hours_after_4h_close(
     )
     if coverage == "waiting":
         after = ()
+    if coverage == "zero":
+        after = (quiet, quiet)
     if coverage == "gap":
         after = (quiet,) * 101 + after
     hour_bars = inputs(through_confirmation + after, "1h").candles
@@ -185,6 +188,8 @@ def test_neckline_reactions_use_contiguous_hours_after_4h_close(
     )
     heading = "Phản ứng gần đây" if language == "vi" else "Recent reactions"
     (line,) = [line for line in report.splitlines() if heading in line]
+    zero = "ghi nhận 0 sự kiện" if language == "vi" else "0 events observed"
+    assert (zero in line) == (coverage == "zero")
     if coverage == "gap":
         assert ("không có dữ liệu" if language == "vi" else "data unavailable") in line
         return
@@ -193,8 +198,12 @@ def test_neckline_reactions_use_contiguous_hours_after_4h_close(
             "đang chờ nến 1h" if language == "vi" else "waiting for the first finalized 1h"
         ) in line
         return
-    assert ("1 lần bị từ chối" if language == "vi" else "1 rejection (") in line
-    assert ("1 lần chạm đúng mốc" if language == "vi" else "1 exact touch (") in line
+    assert ("0 lần" if language == "vi" else "; 0 ") not in line
+    if coverage == "zero":
+        assert ("sự kiện mới nhất" if language == "vi" else "latest event") not in line
+        return
+    assert ("1 lần bị từ chối" if language == "vi" else "1 rejection") in line
+    assert ("1 lần chạm đúng mốc" if language == "vi" else "1 exact touch") in line
     assert ("đóng dưới mốc" if language == "vi" else "closed below level") in line
     latest = "T05:00+07:00" if coverage == "confirming_4h" else "T08:00+07:00"
     assert f"{latest} ICT," in line

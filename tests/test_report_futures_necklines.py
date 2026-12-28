@@ -119,7 +119,8 @@ def test_full_report_rejects_evidence_not_bound_to_same_run(top: bool, damage: s
         snapshot, ObservationEvidence(evaluate_watch(snapshot), evidence, None, None), "en"
     )
 
-    assert report == ""
+    assert "neckline" not in report
+    assert "Next projected 1h thresholds" in report
 
 
 @pytest.mark.parametrize("damage", ["gap", "forming", "cutoff", "finality"])

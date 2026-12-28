@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from tradingagents.crypto_pattern_report import PatternEvidence
@@ -16,6 +16,7 @@ from tradingagents.dataflows.crypto_pattern_identity import PatternStreamKey
 from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
 from tradingagents.dataflows.crypto_watch_models import (
     DURATIONS,
+    FRESHNESS,
     WatchCandle,
     WatchDecision,
     WatchSnapshot,
@@ -30,6 +31,13 @@ def rolling_levels(candles: tuple[WatchCandle, ...]) -> tuple[Decimal, Decimal]:
     """Return support and resistance from the 20 bars before the reference close."""
     prior = candles[-21:-1]
     return min(c.low for c in prior), max(c.high for c in prior)
+
+
+def _closed_contiguous(bars: tuple[WatchCandle, ...], cutoff: datetime) -> bool:
+    return all(bar.finality == "closed" and bar.close_time < cutoff for bar in bars) and all(
+        right.open_time - left.open_time == DURATIONS[left.interval]
+        for left, right in zip(bars, bars[1:], strict=False)
+    )
 
 
 def _nearest_neckline(
@@ -58,12 +66,8 @@ def _nearest_neckline(
         if (
             series.failure is not None
             or not bars
-            or bars[-1].close_time >= cutoff
-            or any(bar.finality != "closed" or bar.interval != series.interval for bar in bars)
-            or any(
-                right.open_time - left.open_time != DURATIONS[series.interval]
-                for left, right in zip(bars[:-1], bars[1:], strict=True)
-            )
+            or any(bar.interval != series.interval for bar in bars)
+            or not _closed_contiguous(bars, cutoff)
         ):
             continue
         stream = None
@@ -202,17 +206,154 @@ class ObservationEvidence:
     mark: Metric | None
 
 
-def _signed_side(price: Decimal, level: Decimal, language: ReportLanguage) -> str:
+def _signed_side(
+    price: Decimal, level: Decimal, language: ReportLanguage, *, trim: bool = False
+) -> str:
     sign = "+" if price > level else "−" if price < level else ""
-    return f"{price_side(price, level, language)} ({sign}{price_distance(price, level)} USDT)"
+    distance = price_distance(price, level)
+    if trim and "." in distance:
+        distance = distance.rstrip("0").rstrip(".")
+    return f"{price_side(price, level, language)} ({sign}{distance} USDT)"
+
+
+def _evaluated_levels(
+    watch: WatchDecision, bars: tuple[WatchCandle, ...]
+) -> tuple[Decimal | None, Decimal | None]:
+    if not watch.conditions:
+        return rolling_levels(bars)
+    latest = bars[-1]
+    levels = {
+        (c.name, c.comparison): c.threshold
+        for c in watch.conditions
+        if c.interval == "1h" and c.as_of == latest.close_time and c.observed == latest.close
+    }
+    return (
+        levels.get(("short:close_below_prior_20_low", "<")),
+        levels.get(("long:close_above_prior_20_high", ">")),
+    )
+
+
+def _threshold_lines(
+    bars: tuple[WatchCandle, ...], evidence: ObservationEvidence, language: ReportLanguage
+) -> list[str]:
+    evaluated = _evaluated_levels(evidence.watch, bars)
+    window = bars[-20:]
+    projected = min(bar.low for bar in window), max(bar.high for bar in window)
+    evaluated_title = (
+        label(
+            language,
+            "Evaluated 1h Watch (prior 20 closed bars, excluding latest)",
+            "Watch 1h đã đánh giá (20 nến đóng trước nến mới nhất)",
+        )
+        if evidence.watch.conditions
+        else label(
+            language,
+            "Legacy 1h evidence (prior 20 closed bars; price checks only, not an evaluated Watch)",
+            "Dữ liệu 1h cũ (20 nến đóng trước nến mới nhất; chỉ đối chiếu giá, không phải kết quả Watch)",
+        )
+    )
+    projected_title = label(
+        language,
+        "Next projected 1h thresholds (last 20 closed bars, including latest; not a signal)",
+        "Ngưỡng 1h dự phóng kế tiếp (20 nến đóng gần nhất gồm nến mới nhất; không phải tín hiệu)",
+    )
+    unavailable = label(language, "unavailable", "chưa có dữ liệu")
+    lines = []
+    for title, (lower, upper) in ((evaluated_title, evaluated), (projected_title, projected)):
+        long = f"> {upper:f}" if upper is not None else unavailable
+        short = f"< {lower:f}" if lower is not None else unavailable
+        lines.append(f"  - {title}: Long {long}; Short {short}.")
+
+    mark = evidence.mark
+    if mark is None or mark.value is None or mark.observed_at is None:
+        return lines
+    close = bars[-1].close
+    opposite: dict[Decimal, list[str]] = {}
+    for levels, name in (
+        (
+            evaluated,
+            label(language, "evaluated", "đã đánh giá")
+            if evidence.watch.conditions
+            else label(language, "legacy", "dữ liệu cũ"),
+        ),
+        (projected, label(language, "next projected", "dự phóng kế tiếp")),
+    ):
+        for side, level in zip(("Short", "Long"), levels, strict=True):
+            if level is not None and (mark.value < level < close or close < level < mark.value):
+                opposite.setdefault(level, []).append(f"{side} {name}")
+    if opposite:
+        title = label(language, "Mark and close on opposite sides", "Mark và giá đóng ở hai phía")
+        comparisons = "; ".join(
+            f"{' / '.join(names)} {level:f} "
+            f"({label(language, 'close', 'giá đóng')} {_signed_side(close, level, language, trim=True)}; "
+            f"mark {_signed_side(mark.value, level, language, trim=True)})"
+            for level, names in opposite.items()
+        )
+        lines.append(f"  - **{title}:** {comparisons}.")
+    return lines
+
+
+def _nearby_4h_reference(
+    snapshot: WatchSnapshot, watch: WatchDecision, language: ReportLanguage
+) -> str:
+    bars = snapshot.series[1].candles
+    cutoff = snapshot.cutoff
+    if (
+        watch.statuses[1] != "ok"
+        or not bars
+        or cutoff is None
+        or not _closed_contiguous(bars[-2:], cutoff)
+    ):
+        return ""
+    latest = bars[-1]
+    names = {
+        "close_above_previous_high": ("previous candle high", "đỉnh nến trước"),
+        "close_below_previous_low": ("previous candle low", "đáy nến trước"),
+        "close_above_ema20": ("EMA20", "EMA20"),
+        "close_below_ema20": ("EMA20", "EMA20"),
+    }
+    close = snapshot.series[2].candles[-1].close
+    candidates = (
+        (condition.threshold, names[name])
+        for condition in watch.conditions
+        if condition.interval == "4h"
+        and condition.as_of == latest.close_time
+        and condition.observed == latest.close
+        and (name := condition.name.partition(":")[2]) in names
+    )
+    nearest = min(
+        candidates, key=lambda item: Decimal(price_distance(close, item[0])), default=None
+    )
+    if nearest is None:
+        return ""
+    level, title = nearest
+    heading = label(language, "Nearby 4h reference", "Mốc tham chiếu 4h gần nhất")
+    note = label(
+        language,
+        "observation only; not a frozen level, rolling threshold, or stop",
+        "chỉ quan sát; không phải mốc cố định, ngưỡng cuốn chiếu hay dừng lỗ",
+    )
+    return f"  - {heading}: {label(language, *title)} {level:f} ({note})."
 
 
 def render_observation_group(
     snapshot: WatchSnapshot, evidence: ObservationEvidence, language: ReportLanguage
 ) -> str:
-    """Render one observation ranked only by distance from the finalized close."""
-    candles = snapshot.series[2].candles
-    if evidence.watch.statuses[2] != "ok":
+    hour = snapshot.series[2]
+    candles = hour.candles
+    cutoff = snapshot.cutoff
+    if (
+        evidence.watch.statuses[2] != "ok"
+        or hour.failure is not None
+        or cutoff is None
+        or len(candles) < 21
+        or not _closed_contiguous(candles[-21:], cutoff)
+        or cutoff - candles[-1].close_time > FRESHNESS["1h"]
+        or (
+            hour.decision_window_start is not None
+            and candles[-21].open_time < hour.decision_window_start
+        )
+    ):
         return ""
     latest = candles[-1]
     prior = evidence.prior
@@ -239,30 +380,36 @@ def render_observation_group(
             f"support {support:f}; resistance {resistance:f} (close {_signed_side(latest.close, resistance, language)})",
             f"hỗ trợ {support:f}; kháng cự {resistance:f} (giá đóng {_signed_side(latest.close, resistance, language)})",
         )
-    if isinstance(evidence.patterns, CryptoPatternEvidence):
-        neckline = _nearest_neckline(snapshot, language, evidence.patterns)
-        if neckline is not None:
-            candidates.append(neckline)
-
-    if not candidates:
-        return ""
+    neckline = (
+        _nearest_neckline(snapshot, language, evidence.patterns)
+        if isinstance(evidence.patterns, CryptoPatternEvidence)
+        else None
+    )
     close_label = label(language, "Finalized 1h close", "Giá đóng nến 1h đã chốt")
-    nearest = min(candidates, key=lambda item: Decimal(price_distance(latest.close, item.level)))
-    level = nearest.level
-    observation = f"{nearest.title} {level:f}; {close_label} {latest.close:f} {_signed_side(latest.close, level, language)}"
+    nearest = neckline or min(
+        candidates, key=lambda item: Decimal(price_distance(latest.close, item.level)), default=None
+    )
+    observation = f"  - {close_label} {latest.close:f}"
+    reactions = ""
+    if nearest is not None:
+        heading = (
+            label(language, "Nearby neckline reference", "Mốc tham chiếu đường cổ gần nhất")
+            if neckline is not None
+            else label(language, "Nearest frozen reference", "Mốc cố định gần nhất")
+        )
+        level = nearest.level
+        observation = f"  - {heading}: {nearest.title} {level:f}; {close_label} {latest.close:f} {_signed_side(latest.close, level, language)}"
+        reactions = render_recent_reactions(
+            nearest, candles, language, cutoff=cutoff, compact="summary"
+        )
     mark = evidence.mark
     if mark is not None and mark.value is not None and mark.observed_at is not None:
         price = mark_display_price(mark.value)
         stamp = mark.observed_at.astimezone(UTC).isoformat()
         mark_label = label(language, "Later mark", "Mark sau nến đóng")
-        observation += f"; {mark_label} {price:f} (premiumIndex; {stamp}) {_signed_side(price, level, language)}"
-    lower, upper = rolling_levels(candles)
-    rolling = label(
-        language, "Current rolling 1h Watch thresholds", "Ngưỡng Watch 1h cuốn chiếu hiện tại"
-    )
-    if not evidence.watch.conditions:
-        rolling += label(language, " (price checks only)", " (chỉ đối chiếu giá)")
-    reactions = render_recent_reactions(nearest, candles, language, cutoff=snapshot.cutoff)
+        observation += f"; {mark_label} {price:f} (premiumIndex; {stamp})"
+        if nearest is not None:
+            observation += f" {_signed_side(price, nearest.level, language)}"
     return "\n".join(
         line
         for line in (
@@ -272,16 +419,13 @@ def render_observation_group(
                 "**Futures observation (reference only)**",
                 "**Quan sát Futures (chỉ tham khảo)**",
             ),
-            "  - "
-            + label(
-                language, "Nearest observation by finalized close", "Mốc quan sát gần giá đóng nhất"
-            )
-            + f": {observation}.",
+            f"{observation}.",
             reactions,
+            _nearby_4h_reference(snapshot, evidence.watch, language),
             "  - "
             + label(language, "Previous frozen 1h reference", "Mốc 1h cố định từ báo cáo trước")
             + f": {frozen}.",
-            f"  - {rolling}: Long > {upper:f}; Short < {lower:f}.",
+            *_threshold_lines(candles, evidence, language),
             "  - "
             + label(
                 language,

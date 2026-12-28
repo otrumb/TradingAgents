@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
-from typing import Final
+from typing import Final, Literal
 
 from tradingagents.dataflows.crypto_watch_models import DURATIONS, WatchCandle
 from tradingagents.report_futures_mark import price_side
@@ -65,10 +65,13 @@ def render_recent_reactions(
     language: ReportLanguage,
     *,
     cutoff: datetime | None = None,
-    compact: bool = False,
+    compact: bool | Literal["summary"] = False,
 ) -> str:
+    """Render detailed counts, CLI compact counts, or summary counts with latest event."""
+    cli = compact is True
+    summary = compact == "summary"
     heading = label(language, "Recent reactions", "Phản ứng gần đây")
-    prefix = "- " if compact else "  - "
+    prefix = "- " if cli else "  - "
     unavailable = label(language, "data unavailable", "không có dữ liệu")
     start = reference.reaction_start
     if start is None:
@@ -88,7 +91,7 @@ def render_recent_reactions(
         or any(bar.open_time != start + index * hour for index, bar in enumerate(bars))
         or (cutoff is not None and not bars[-1].close_time < cutoff <= bars[-1].close_time + hour)
     ):
-        if compact:
+        if cli:
             unavailable = label(
                 language, "data unavailable (gap or missing bars)", "thiếu dữ liệu (nến bị khuyết)"
             )
@@ -112,7 +115,8 @@ def render_recent_reactions(
                 f"{count} {vi} ({vi_rule})",
             )
         )
-    if compact:
+    observed = "; ".join(counts) or label(language, "0 events observed", "ghi nhận 0 sự kiện")
+    if cli:
         zone = UTC if language == "en" else _ICT
         zone_name = label(language, "UTC", "ICT (UTC+7)")
         first, last = (
@@ -121,16 +125,26 @@ def render_recent_reactions(
         )
         window = first if first == last else f"{first}–{last}"
         scope = label(language, f"{len(recent)} closed 1h bars", f"{len(recent)} nến 1h đã đóng")
-        observed = "; ".join(counts) or label(language, "0 events observed", "ghi nhận 0 sự kiện")
         return f"- {heading} ({scope}; {window} {zone_name}): {observed}."
-    start_stamp, end_stamp = _hour_end_ict(recent[0]), _hour_end_ict(recent[-1])
-    text = label(
-        language,
-        f"{heading} (last {len(recent)} finalized 1h bars, max {_RECENT_HOURS}; "
-        f"hour ends {start_stamp} to {end_stamp} ICT; observed OHLC only): ",
-        f"{heading} ({len(recent)} nến 1h đã đóng gần nhất, tối đa {_RECENT_HOURS}; "
-        f"giờ kết thúc nến {start_stamp} đến {end_stamp} ICT; chỉ đối chiếu OHLC): ",
-    ) + "; ".join(counts)
+    if summary:
+        scope = label(
+            language,
+            f"last {len(recent)} finalized 1h bars",
+            f"{len(recent)} nến 1h đã đóng gần nhất",
+        )
+        text = f"{heading} ({scope}): {observed}"
+    else:
+        start_stamp, end_stamp = _hour_end_ict(recent[0]), _hour_end_ict(recent[-1])
+        text = (
+            label(
+                language,
+                f"{heading} (last {len(recent)} finalized 1h bars, max {_RECENT_HOURS}; "
+                f"hour ends {start_stamp} to {end_stamp} ICT; observed OHLC only): ",
+                f"{heading} ({len(recent)} nến 1h đã đóng gần nhất, tối đa {_RECENT_HOURS}; "
+                f"giờ kết thúc nến {start_stamp} đến {end_stamp} ICT; chỉ đối chiếu OHLC): ",
+            )
+            + observed
+        )
     if events:
         latest, kind = events[-1]
         stamp = _hour_end_ict(latest)
@@ -141,6 +155,6 @@ def render_recent_reactions(
             f"; latest event: {stamp} ICT, {name}, closed {side} level",
             f"; sự kiện mới nhất: {stamp} ICT, {vi.removeprefix('lần ')}, đóng {side} mốc",
         )
-    else:
+    elif not summary:
         text += label(language, "; no events observed", "; không ghi nhận sự kiện")
     return f"  - {text}."

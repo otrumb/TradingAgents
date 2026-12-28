@@ -82,11 +82,15 @@ def test_vietnamese_typed_fields_match_html_and_preserve_sidecar(tmp_path: Path)
     before = deepcopy(state)
     write_report_tree(state, "BTC-USD", tmp_path, settings={"output_language": "Vietnamese"})
     markdown = (tmp_path / "complete_report.md").read_text(encoding="utf-8")
-    page = Page((tmp_path / "complete_report.html").read_text(encoding="utf-8"))
+    html = (tmp_path / "complete_report.html").read_text(encoding="utf-8")
+    page = Page(html)
     visible = "".join(page.text)
     for folder, filename in (("0_summary", "decision.md"), ("8_futures_outlook", "outlook.md")):
         for line in (tmp_path / folder / filename).read_text(encoding="utf-8").splitlines():
-            assert unescape(line.lstrip(" #-")) in visible
+            text = line.lstrip(" #-")
+            for emphasis in re.findall(r"\*\*(.+?)\*\*", text):
+                assert f"<strong>{emphasis}</strong>" in html
+            assert unescape(re.sub(r"\*\*(.+?)\*\*", r"\1", text)) in visible
     assert "Sell" in markdown and "wait" in markdown and "short_leaning" in markdown
     assert "unsafe free rationale" not in markdown + visible
     assert state == before
