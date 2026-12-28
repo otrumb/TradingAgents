@@ -62,7 +62,13 @@ def observe_prior_levels(
     reference = prior_hourly[-1]
     observations = tuple(c for c in current_hourly if c.open_time > reference.open_time)
     expected_start = reference.open_time + DURATIONS["1h"]
-    if not _contiguous_from(observations, expected_start):
+    hour = DURATIONS["1h"]
+    if (
+        not _contiguous_from((*source, reference), source[0].open_time)
+        or reference.close_time + hour < prior.cutoff
+        or not _contiguous_from(observations, expected_start)
+        or observations[-1].close_time + hour < current.cutoff
+    ):
         return PriorLevelObservation(
             status="unavailable",
             reason="non_contiguous_1h_history",
@@ -87,7 +93,8 @@ def observe_prior_levels(
 
 def _contiguous_from(bars: tuple[WatchCandle, ...], start: datetime) -> bool:
     return bool(bars) and all(
-        bar.open_time == start + index * DURATIONS["1h"] for index, bar in enumerate(bars)
+        bar.interval == "1h" and bar.open_time == start + index * DURATIONS["1h"]
+        for index, bar in enumerate(bars)
     )
 
 

@@ -249,9 +249,9 @@ def test_old_levels_differ_from_current_rolling_and_record_touch_return() -> Non
     )
     current = prior.model_copy(
         update={
-            "cutoff": prior.cutoff + timedelta(hours=3),
-            "as_of": prior.as_of + timedelta(hours=3),
-            "observable_at": prior.observable_at + timedelta(hours=3),
+            "cutoff": prior.cutoff + timedelta(hours=2),
+            "as_of": prior.as_of + timedelta(hours=2),
+            "observable_at": prior.observable_at + timedelta(hours=2),
             "series": (
                 *prior.series[:2],
                 WatchSeries(interval="1h", candles=(*one_hour.candles, first, second)),
@@ -287,9 +287,9 @@ def test_old_levels_mark_two_boundary_candle_ambiguous_without_return_claim() ->
     )
     current = prior.model_copy(
         update={
-            "cutoff": prior.cutoff + timedelta(hours=2),
-            "as_of": prior.as_of + timedelta(hours=2),
-            "observable_at": prior.observable_at + timedelta(hours=2),
+            "cutoff": prior.cutoff + timedelta(hours=1),
+            "as_of": prior.as_of + timedelta(hours=1),
+            "observable_at": prior.observable_at + timedelta(hours=1),
             "series": (
                 *prior.series[:2],
                 WatchSeries(interval="1h", candles=(*hourly.candles, both)),
