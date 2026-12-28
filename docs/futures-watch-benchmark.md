@@ -44,3 +44,17 @@ Omit `--funding-root` for the proxy-only report. The two windows above are diagn
 - Both arms start from the same directional Watch opportunity. The variant freezes the breakout level and structural stop, then observes up to three consecutive finalized 1h candles. Long retests open and close strictly above the level and touch or penetrate it; shorts mirror this rule. An inclusive stop touch invalidates the observation before it can confirm a retest. Fill only at the exact hourly open after confirmation is observable (`:00:09`), not the open that already occurred at the close boundary.
 - Select opportunities before pricing with a fixed 171h reservation from the baseline entry, per symbol and side. Both traded arms require complete 168h paths from their own entry, and exit at the structural stop or expiry. A resolved retest non-trade contributes zero per opportunity; missing evidence does not. Report skipped baseline winners and losers separately.
 - Use `proxy` for all resolved pairs and `matched_signed_funding` for pairs with verified settlement data in both traded arms. Doubled costs double fees and slippage only. The reported leave-best-out drops the largest paired difference; the drawdown uses constant unit notional, not leveraged account equity.
+
+## P5.2A: fixed take-profit replay (offline)
+
+```powershell
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p52a --archive-root $root --funding-root $root --p43-json "$root\p44-paths-baseline.json" > "$root\p52a-baseline.json"
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p52a --archive-root $root --funding-root $root --p43-json "$root\p44-paths-apr-nov-2026.json" > "$root\p52a-apr-nov-2026.json"
+```
+
+Use the P4.3 path JSON, not the funding-enriched JSON. Omit `--funding-root` for proxy-only results.
+
+- Use the frozen P4.3 entries and original structural stops without reselection. Require all 168 finalized 1h bars. Compare the existing stop-or-expiry baseline against fixed 1R, 2R, and 3R exits, where R is the absolute distance from entry to stop.
+- Count equality as a hit. An adverse opening gap through the stop exits at the open. A favorable opening gap through the target fills conservatively at the target. If the open does not resolve the order and both levels are touched in one candle, report stop-first and target-first scenarios separately. These scenarios bracket the modeled OHLC ordering, not actual exchange fills.
+- Compare on identical entries, with funding-covered results restricted to the intersection across all exit arms. Exclude the entire early-exit bar for stop or target funding. Double fees and slippage only, not funding. Drawdown uses constant unit notional; it does not model leverage or liquidation.
+- The 2022–2025 and April–November 2026 windows are diagnostic, not independent holdouts. Do not select a target from these outputs and claim that either window confirms it. No live Watch rule changes.
