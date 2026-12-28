@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, assert_never
 
 from pydantic import AwareDatetime
 
@@ -144,6 +144,47 @@ def _boundary(
     )
 
 
+def _render_close_history(
+    boundary: OldBoundaryEvidence, bars: tuple[WatchCandle, ...], language: ReportLanguage
+) -> str:
+    level = boundary.level
+    match boundary.side:
+        case "resistance":
+            direction = 1
+            sequence = label(language, "Closed above, latest below", "Đã đóng trên, mới nhất dưới")
+            count = label(language, "strict closes above", "số nến đóng trên")
+            extreme_label = label(
+                language,
+                "highest high after first such close",
+                "đỉnh cao nhất sau lần đóng trên đầu tiên",
+            )
+        case "support":
+            direction = -1
+            sequence = label(language, "Closed below, latest above", "Đã đóng dưới, mới nhất trên")
+            count = label(language, "strict closes below", "số nến đóng dưới")
+            extreme_label = label(
+                language,
+                "lowest low after first such close",
+                "đáy thấp nhất sau lần đóng dưới đầu tiên",
+            )
+        case unreachable:
+            assert_never(unreachable)
+    qualifying = [index for index, bar in enumerate(bars) if bar.close.compare(level) == direction]
+    later = bars[qualifying[0] + 1 :] if qualifying else ()
+    extreme = (
+        max((bar.high for bar in later), default=None)
+        if direction == 1
+        else min((bar.low for bar in later), default=None)
+    )
+    answer = (
+        label(language, "yes", "có")
+        if qualifying and bars[-1].close.compare(level) == -direction
+        else label(language, "no", "không")
+    )
+    value = f"{extreme:f} USDT" if extreme is not None else label(language, "n/a", "không áp dụng")
+    return f"{sequence}: {answer}; {count}: {len(qualifying)}; {extreme_label}: {value}."
+
+
 def render_prior_levels(
     observation: PriorLevelObservation | None,
     language: ReportLanguage,
@@ -181,8 +222,10 @@ def render_prior_levels(
         "  - "
         + label(
             language,
-            "Frozen, not rolling; nearest to finalized close first. Counts use validated intervening bars only.",
-            "Mốc cố định, không cuốn chiếu; mốc gần giá đóng cửa trước. Chỉ đếm nến giữa hai mốc đã xác thực.",
+            "Frozen, not rolling; nearest to finalized close first. Counts use validated intervening bars only. "
+            "Equality neither qualifies nor extends a strict streak. Extremes exclude the first qualifying candle.",
+            "Mốc cố định, không cuốn chiếu; mốc gần giá đóng cửa trước. Chỉ đếm nến giữa hai mốc đã xác thực. "
+            "Đóng bằng mốc không được tính và ngắt chuỗi cùng phía. Cực trị không tính nến đóng vượt mốc đầu tiên.",
         ),
     ]
     bars = tuple(bar for bar in candles if bar.open_time >= observation.observation_start)
@@ -242,7 +285,7 @@ def render_prior_levels(
             language, "latest close vs this level", "giá đóng mới nhất so với mốc này"
         )
         streak_label = label(
-            language, "consecutive closes on latest side", "số nến đóng liên tiếp cùng phía"
+            language, "consecutive closes on latest strict side", "số nến đóng liên tiếp cùng phía"
         )
         if latest is None:
             current = f"{side_label}: {unavailable}; {streak_label}: {unavailable}"
@@ -252,7 +295,7 @@ def render_prior_levels(
             comparison = latest.close.compare(level)
             streak = 0
             for bar in reversed(bars):
-                if bar.close.compare(level) != comparison:
+                if comparison == 0 or bar.close.compare(level) != comparison:
                     break
                 streak += 1
             current = f"{side_label}: {side}; {streak_label}: {streak}"
@@ -293,5 +336,11 @@ def render_prior_levels(
         )
         if details:
             lines.append(f"    - {details}.")
+        history = (
+            _render_close_history(boundary, bars, language)
+            if latest is not None
+            else f"{label(language, 'Strict close history', 'Lịch sử đóng nến vượt mốc')}: {unavailable}."
+        )
+        lines.append(f"    - {history}")
     lines.append(f"  - {disclaimer}")
     return "\n".join(lines)
