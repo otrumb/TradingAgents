@@ -113,6 +113,54 @@ def test_short_recovery_and_positive_close_require_later_bar(stop_hour: int) -> 
         ) == (1, True, True)
 
 
+@pytest.mark.parametrize("side", ["long", "short"])
+@pytest.mark.parametrize(
+    ("stop_close", "later", "expected"),
+    [
+        pytest.param(100, (), None, id="no-later-bars"),
+        pytest.param(98, ((98, 100, 97, 99),), (True, False, False), id="touch-at-extreme"),
+        pytest.param(98, ((100, 102, 100, 101),), (True, True, False), id="open-at-entry"),
+        pytest.param(100, ((102, 104, 101, 103),), (False, True, True), id="first-gap"),
+        pytest.param(103, ((102, 104, 101, 103),), (False, True, False), id="already-beyond"),
+        pytest.param(
+            98, ((102, 104, 101, 103), (102, 103, 100, 101)), (True, True, True), id="later-touch"
+        ),
+        pytest.param(
+            103, ((98, 99, 97, 98), (102, 104, 101, 103)), (False, True, True), id="later-gap"
+        ),
+    ],
+)
+def test_post_stop_touch_excursion_and_adjacent_open_gap(
+    side: Side,
+    stop_close: int,
+    later: tuple[Prices, ...],
+    expected: tuple[bool, bool, bool] | None,
+) -> None:
+    stop_hour = 168 - len(later)
+    prices = {1: (100, 101, 99, 100), stop_hour: (98, 105, 94, stop_close)}
+    prices.update(enumerate(later, stop_hour + 1))
+    if side == "short":
+        prices = {
+            hour: (200 - o, 200 - low, 200 - high, 200 - c)
+            for hour, (o, high, low, c) in prices.items()
+        }
+
+    row = mark_path(_plan(side), WatchSeries(interval="1h", candles=_future(prices)), END)
+
+    assert row.stop_hour == stop_hour
+    recovery = row.post_stop
+    if expected is None:
+        assert recovery is None
+    else:
+        assert recovery is not None
+        assert (
+            recovery.entry_touched,
+            recovery.recovered_beyond_entry,
+            recovery.gap_over_entry,
+        ) == expected
+        assert recovery.recovered_entry == (expected[0] or expected[1])
+
+
 @pytest.mark.parametrize("case", ["gap", "cutoff"])
 def test_early_stop_does_not_make_incomplete_path_eligible(case: str) -> None:
     bars = _future({1: (100, 102, 94, 96)})
@@ -171,7 +219,9 @@ def replay_fixture() -> tuple[WatchSnapshot, FrozenSymbol]:
         )
         if interval == "1h":
             bars += (bars[-1].model_copy(update={"open_time": CUTOFF, "close_time": START - MS}),)
-            bars += _future(dict.fromkeys(range(1, 169), (250, 251, 249, 250)))
+            prices = dict.fromkeys(range(1, 169), (250, 251, 249, 250))
+            prices.update({167: (250, 251, 1, 250), 168: (252, 253, 251, 252)})
+            bars += _future(prices)
         series.append(WatchSeries(interval=interval, candles=bars))
     archive = WatchSnapshot(
         asset="BTC",
@@ -205,6 +255,12 @@ def test_replay_preserves_locked_cohorts_and_rejects_parity_drift(
     assert not result.cohorts["short"].selected_stamps
     assert result.cohorts["long"].fixed[4].zero.expectancy == 0
     assert result.cohorts["combined"].stop_or_horizon[120].proxy.expectancy == Decimal("-0.0035")
+    combined = result.cohorts["combined"]
+    assert combined.post_stop_evaluable_count == 1
+    assert combined.post_stop_entry_touched_count == 0
+    assert combined.post_stop_recovered_beyond_entry_count == 1
+    assert combined.post_stop_gap_over_entry_count == 1
+    assert combined.post_stop_recovered_count == 1
     frozen["baseline"]["horizons"]["168"]["fixed"]["net"]["expectancy"] = "0.5"
     with pytest.raises(ContextContractError, match="parity mismatch: BTCUSDT/combined 168h fixed"):
         replay_symbol(archive, Window(CUTOFF, END), frozen)

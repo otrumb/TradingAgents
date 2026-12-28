@@ -89,6 +89,9 @@ class CohortReport:
     post_stop_evaluable_count: int
     post_stop_missing_count: int
     post_stop_recovered_count: int
+    post_stop_entry_touched_count: int
+    post_stop_recovered_beyond_entry_count: int
+    post_stop_gap_over_entry_count: int
     post_stop_positive_168h_count: int
     r_before_stop: dict[int, dict[str, int]]
 
@@ -159,6 +162,9 @@ def _cohort(rows: tuple[PathMarks, ...], expected: Frozen168, name: str) -> Coho
         len(recovery),
         stop[168].stopped_count - len(recovery),
         sum(mark.recovered_entry for mark in recovery),
+        sum(mark.entry_touched for mark in recovery),
+        sum(mark.recovered_beyond_entry for mark in recovery),
+        sum(mark.gap_over_entry for mark in recovery),
         sum(mark.positive_at_168h for mark in recovery),
         {r: dict(Counter(row.r_before_stop[r] for row in rows)) for r in MULTIPLES},
     )
@@ -263,7 +269,21 @@ def main() -> None:
             "proxy": "P4.1 fees, slippage and both-side funding debit prorated by closed hours",
             "gross_mae_mfe": "Fixed uses full bar extremes; stopped uses prior bars plus stop-bar open/fill only (provable bounds)",
             "stop_timing": "1-indexed closed holding hours; exact intrabar fill time unknown",
-            "post_stop": "Later bars through original 168h only; recovered entry uses extremes, positive uses final close; null if no later bars",
+            "post_stop": "Bars after the stop bar through original 168h only; null if not stopped or no later bars",
+            "entry_touched": "Any later bar has low <= entry <= high",
+            "recovered_beyond_entry": "Any later bar has high > entry for long or low < entry for short",
+            "gap_over_entry": (
+                "Any later bar opens > entry after its immediately preceding close <= entry for long; "
+                "opens < entry after preceding close >= entry for short. Stop-bar close can seed the "
+                "first later bar; stop-bar intrabar prices never count. A gap bar can also touch entry."
+            ),
+            "recovered_entry": "Legacy at-or-beyond flag: entry_touched or recovered_beyond_entry",
+            "positive_at_168h": "Original 168h close strictly favorable to entry, before costs",
+            "post_stop_counts": (
+                "Evaluable: stopped paths with later bars; missing: stopped paths without later bars. "
+                "Each flag count is the number of evaluable paths with that flag true; counts can overlap. "
+                "post_stop_recovered_count counts the legacy recovered_entry flag."
+            ),
             "r_before_stop": "Opening stop has priority; opening target is known; both levels intrabar are ambiguous unless already reached; no-stop uses through 168h",
             "entry_vs_ema20": "direction sign * (entry - 4h EMA20) / EMA20; Watch first-close seed and alpha 2/21 on decision prefix",
             "stop_over_atr14": "abs(entry - stop) / 4h Wilder ATR14; first 14 true ranges with previous closes seeded by SMA, same decision prefix",

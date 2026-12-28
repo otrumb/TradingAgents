@@ -35,6 +35,9 @@ class Recovery:
     bars_after_stop: int
     recovered_entry: bool
     positive_at_168h: bool
+    entry_touched: bool
+    recovered_beyond_entry: bool
+    gap_over_entry: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,14 +119,17 @@ def _marks(plan: HypotheticalPlan, bars: tuple[WatchCandle, ...]) -> PathMarks:
     reached: dict[int, Reach] = dict.fromkeys(MULTIPLES, "not_reached")
     adverse = favorable = ZERO
     post_stop_bars = 0
-    recovered = False
+    entry_touched = recovered_beyond_entry = gap_over_entry = False
     for hours, bar in enumerate(bars, 1):
         opening = sign * (bar.open - entry)
         low = sign * ((bar.low if sign > 0 else bar.high) - entry)
         high = sign * ((bar.high if sign > 0 else bar.low) - entry)
         if stopped is not None:
             post_stop_bars += 1
-            recovered |= high >= ZERO
+            entry_touched |= low <= ZERO <= high
+            recovered_beyond_entry |= high > ZERO
+            previous_close = bars[hours - 2].close
+            gap_over_entry |= sign * (previous_close - entry) <= ZERO < opening
         else:
             touched = low <= stop
             for multiple in MULTIPLES:
@@ -150,9 +156,16 @@ def _marks(plan: HypotheticalPlan, bars: tuple[WatchCandle, ...]) -> PathMarks:
             )
 
     stop_hour = stopped.closed_holding_hours if stopped is not None else None
-    post_stop = (
-        Recovery(post_stop_bars, recovered, fixed[168].gross > ZERO) if post_stop_bars else None
-    )
+    post_stop = None
+    if post_stop_bars:
+        post_stop = Recovery(
+            bars_after_stop=post_stop_bars,
+            recovered_entry=entry_touched or recovered_beyond_entry,
+            positive_at_168h=fixed[168].gross > ZERO,
+            entry_touched=entry_touched,
+            recovered_beyond_entry=recovered_beyond_entry,
+            gap_over_entry=gap_over_entry,
+        )
     return PathMarks(
         plan.observable_at,
         bars[0].open_time,
