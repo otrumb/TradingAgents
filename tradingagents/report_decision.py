@@ -12,7 +12,6 @@ from tradingagents.dataflows.crypto_relative_models import RelativeBaselineSigna
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
-from tradingagents.dataflows.crypto_watch_report import render_watch_details, render_watch_timing
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
 from tradingagents.portfolio_runtime import SpotValuationEvidence
@@ -30,6 +29,7 @@ from tradingagents.report_summary_context import (
     conflict_explanation,
     flat_sell_explanation,
     missing_setup_explanation,
+    render_watch_evidence,
     render_watch_hierarchy,
 )
 from tradingagents.report_summary_facts import FuturesSummaryFacts, RelativeSummaryFacts
@@ -159,7 +159,6 @@ def decision_summary(
         lines.append("- Watch status (1d/4h/1h): " + "/".join(watch.statuses))
         if watch.reasons:
             lines.append("- Watch reasons: " + ", ".join(watch.reasons))
-        lines.append(render_watch_timing(watch, language))
         lines.extend(conflict_explanation(watch, language))
         lines.extend(missing_setup_explanation(watch, language))
         futures = FuturesSummaryFacts(watch, outlook)
@@ -170,7 +169,7 @@ def decision_summary(
                 f"- Rule-based Watch setup review: {futures.watch_setup_review_point}; "
                 "independent of AI scenario review"
             )
-        lines.append(render_watch_details(watch))
+        lines.extend(render_watch_evidence(watch, language))
     else:
         lines.append("- Futures Watch 1d/4h/1h: unavailable")
     observed = observed_sources(state, include_patterns=False)
@@ -226,7 +225,6 @@ def _vietnamese_summary(
         lines.extend(render_watch_hierarchy(watch, "vi"))
         lines.append("- Trạng thái 1d/4h/1h: " + "/".join(watch.statuses))
         lines.append("- Lý do chờ: " + (", ".join(watch.reasons) or "không có"))
-        lines.append(render_watch_timing(watch, "vi"))
         opposite_trigger = (
             watch.action == "wait"
             and "timeframe_conflict" in watch.reasons
@@ -300,6 +298,8 @@ def _vietnamese_summary(
             "độc lập với lần xem xét kịch bản AI."
         )
     lines.append(f"- Lần xem xét kịch bản: {vietnamese_review_point(futures.review_point)}")
+    if watch is not None:
+        lines.extend(render_watch_evidence(watch, "vi"))
     return "\n".join(lines)
 
 

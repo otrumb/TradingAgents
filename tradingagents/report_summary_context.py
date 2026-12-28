@@ -1,14 +1,18 @@
 """Localized explanations of typed watch and comparison facts."""
 
-from datetime import UTC
+from datetime import UTC, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Final
 
 from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.dataflows.crypto_watch_models import WatchDecision
+from tradingagents.dataflows.crypto_watch_report import render_watch_details, render_watch_timing
 from tradingagents.report_futures_observation import render_4h_progress
 from tradingagents.report_language import ReportLanguage, label
 from tradingagents.report_measurements import ReportContext
 from tradingagents.spot_decision import SpotAction, SpotDecision
+
+_ICT: Final = timezone(timedelta(hours=7))
 
 
 def render_watch_hierarchy(watch: WatchDecision, language: ReportLanguage) -> list[str]:
@@ -16,16 +20,33 @@ def render_watch_hierarchy(watch: WatchDecision, language: ReportLanguage) -> li
     if watch.action == "wait":
         verdict += label(
             language,
-            "; no validated entry signal; directional outcome unscored.",
-            "; chưa có tín hiệu vào lệnh được xác nhận; không chấm điểm theo hướng (unscored).",
+            "; no validated entry signal; directional outcome unscored",
+            "; chưa có tín hiệu vào lệnh được xác nhận; không chấm điểm theo hướng (unscored)",
+        )
+    if watch.cutoff is not None:
+        zone, zone_name = (_ICT, "ICT") if language == "vi" else (UTC, "UTC")
+        stamp = watch.cutoff.astimezone(zone)
+        verdict += (
+            f"; {label(language, 'data cutoff', 'chốt dữ liệu')} {stamp:%Y-%m-%d %H:%M} {zone_name}"
         )
     return [
-        verdict,
+        verdict + ".",
         f"- {label(language, '1d trend', 'Xu hướng 1d')}: {watch.bias}",
         f"- {label(language, '4h setup/rebound', 'Thiết lập/nhịp hồi 4h')}: {watch.setup}",
         f"- {label(language, '1h trigger', 'Kích hoạt 1h')}: {watch.trigger}",
         *render_4h_progress(watch, language),
     ]
+
+
+def render_watch_evidence(watch: WatchDecision, language: ReportLanguage) -> list[str]:
+    lines = [
+        "",
+        label(language, "#### Watch evidence", "#### Bằng chứng Watch"),
+        render_watch_timing(watch, language),
+    ]
+    if language == "en":
+        lines.append(render_watch_details(watch))
+    return lines
 
 
 def flat_sell_explanation(action: SpotDecision | None, language: ReportLanguage) -> list[str]:
