@@ -1,6 +1,6 @@
 """Allowlisted typed projections for consolidated reports."""
 
-from datetime import date
+from datetime import UTC, date
 
 from tradingagents.crypto_pattern_report import (
     render_legacy_patterns,
@@ -13,7 +13,7 @@ from tradingagents.dataflows.crypto_pattern_legacy import LegacyPatternEvidence
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.report_decision import decision_summary
-from tradingagents.report_futures_mark import current_mark
+from tradingagents.report_futures_mark import current_mark, mark_display_price
 from tradingagents.report_futures_observation import ObservationEvidence, render_observation_group
 from tradingagents.report_futures_outlook import render_outlook, validated_outlook
 from tradingagents.report_futures_scenarios import scenario_heading
@@ -77,6 +77,22 @@ def structured_parts(
             compact = render_observation_group(
                 snapshot, ObservationEvidence(watch, patterns, observation, mark), language
             )
+        if mark is not None and mark.value is not None and mark.observed_at is not None:
+            stamp = mark.observed_at.astimezone(UTC).isoformat()
+            exact_source = f"premiumIndex; {stamp}"
+            if exact_source + " UTC)" in after:
+                price = mark_display_price(mark.value)
+                mark_title = label(language, "Later mark", "Mark sau nến đóng")
+                full_mark = f"{mark_title} {price:f} ({exact_source})"
+                compact = compact.replace(f"; {full_mark}.", ".")
+                short_source = label(
+                    language, "premiumIndex; see detail", "premiumIndex; xem chi tiết"
+                )
+                compact = compact.replace(exact_source, short_source)
+                full_source = f"Binance USD-M {mark.coverage}, /fapi/v1/{exact_source} UTC"
+                prior_levels = prior_levels.replace(
+                    f"{price:f} USDT ({full_source});", f"({short_source});"
+                )
         if compact:
             compact += "\n\n"
         if heading and has_prior:
