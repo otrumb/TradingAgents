@@ -31,3 +31,16 @@ Save the JSON from the benchmark as `$root\p4-baseline.json` (or use the second 
 - Supply `p43a-BTCUSDT-funding-wire.json` and `p43a-ETHUSDT-funding-wire.json` as local arrays of exchange funding rows with `symbol`, `fundingTime`, `fundingRate` and exact settlement `markPrice`. Each cost comparison uses identical covered entries. Missing funding slots exclude a row only from that comparison; they do not replace it or change the full zero/proxy report. Coverage can differ by horizon or exit style.
 - Exact funding refers to the recorded signed rate and settlement mark, not to actual fills. The replay assumes the verified 8h schedule, excludes the entry and expiry boundary slots and excludes the entire stop bar because settlement/fill order is unknown. The doubled-cost arm doubles only assumed fees and slippage, not funding.
 - The funding reader checks that every horizon before the first stop matches its fixed exit, every horizon at or after the stop reuses the same exit, and proxy costs match gross returns and holding hours. `common_sample` uses the intersection of funding-covered stamps across all eight horizons and both exit styles, separately for each symbol and cohort. Paired differences are stop-minus-fixed per entry. Leave-best-out removes one largest paired difference, not the highest-return trade, and is unavailable with fewer than two pairs. The intersection describes the covered sample, not the full historical period.
+
+## P5.1: paired breakout–retest replay (offline)
+
+```powershell
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p51 --archive-root $root --asset BTC ETH --start 2022-01-01 --end 2026-01-01 --funding-root $root
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p51 --archive-root $root --asset BTC ETH --start 2026-04-01 --end 2026-12-01 --funding-root $root
+```
+
+Omit `--funding-root` for the proxy-only report. The two windows above are diagnostic, not independent holdouts. Do not reuse them to confirm a variant chosen from their outcomes.
+
+- Both arms start from the same directional Watch opportunity. The variant freezes the breakout level and structural stop, then observes up to three consecutive finalized 1h candles. Long retests open and close strictly above the level and touch or penetrate it; shorts mirror this rule. An inclusive stop touch invalidates the observation before it can confirm a retest. Fill only at the exact hourly open after confirmation is observable (`:00:09`), not the open that already occurred at the close boundary.
+- Select opportunities before pricing with a fixed 171h reservation from the baseline entry, per symbol and side. Both traded arms require complete 168h paths from their own entry, and exit at the structural stop or expiry. A resolved retest non-trade contributes zero per opportunity; missing evidence does not. Report skipped baseline winners and losers separately.
+- Use `proxy` for all resolved pairs and `matched_signed_funding` for pairs with verified settlement data in both traded arms. Doubled costs double fees and slippage only. The reported leave-best-out drops the largest paired difference; the drawdown uses constant unit notional, not leveraged account equity.
