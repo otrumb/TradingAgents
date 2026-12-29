@@ -152,7 +152,12 @@ def test_frozen_level_summary_uses_current_close_streak_and_eligible_mark(
             else "Later mark vs old levels: unavailable"
         ) in old
     else:
-        assert nearest.endswith(f"{distance} USDT.")
+        display = {
+            "146.72285607": "≈146.72",
+            "126.62332609": "≈126.62",
+            "0.00": "0.00",
+        }[distance]
+        assert nearest.endswith(f"{display} USDT.")
         mark = next(line for line in old.splitlines() if f"= {distance} USDT" in line)
         level_name = "hỗ trợ" if language == "vi" else "support"
         assert f"{latest_side} {level_name} {old_support}" in mark
@@ -163,8 +168,8 @@ def test_frozen_level_summary_uses_current_close_streak_and_eligible_mark(
 @pytest.mark.parametrize(
     ("asset", "level", "close", "mark_price", "distance"),
     [
-        ("BTC", "45677.20", "45000.00", "44939.50", "737.70"),
-        ("ETH", "1507.77", "1490.00", "1481.01", "26.76"),
+        ("BTC", "45677.20", "45000.00", "44939.50000000", "737.70"),
+        ("ETH", "1507.77", "1490.00", "1481.01000000", "26.76"),
     ],
 )
 def test_nearest_frozen_level_summarizes_seventeen_validated_closes(

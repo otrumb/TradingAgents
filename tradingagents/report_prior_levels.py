@@ -300,11 +300,16 @@ def render_prior_levels(
                 streak += 1
             current = f"{side_label}: {side}; {streak_label}: {streak}"
         if latest is not None and boundary is boundaries[0]:
-            gap = (
-                f"{price_distance(mark.value, boundary.level)} USDT"
-                if mark is not None and mark.value is not None and mark.observed_at is not None
-                else unavailable
-            )
+            gap = unavailable
+            if mark is not None and mark.value is not None and mark.observed_at is not None:
+                distance = Decimal(price_distance(mark.value, boundary.level))
+                rounded = f"{distance:.2f}"
+                approximation = "≈" if Decimal(rounded) != distance else ""
+                gap = (
+                    "<0.01 USDT"
+                    if distance and rounded == "0.00"
+                    else f"{approximation}{rounded} USDT"
+                )
             lines.insert(
                 0,
                 f"- {nearest_heading}: {reference} {boundary.level:f}; {current}; "
