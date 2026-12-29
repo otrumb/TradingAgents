@@ -1,5 +1,6 @@
 from copy import deepcopy
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -7,10 +8,11 @@ import pytest
 from tests.test_futures_outlook import snapshot
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.memory import TradingMemoryLog
-from tradingagents.report_delta import ReportSnapshot, WatchDetails
+from tradingagents.report_delta import ReportSnapshot, WatchDetails, compare_report
 from tradingagents.report_language import ReportLanguage
 from tradingagents.report_measurements import report_context
 from tradingagents.report_runs import ReportRunMetadata
+from tradingagents.report_summary_context import baseline_summary, saved_comparison_summary
 from tradingagents.reporting import write_report_tree
 
 
@@ -108,3 +110,92 @@ def test_top_summary_explains_conflict_and_selected_baseline(
         assert "4h: short -> long" in text
     assert ("Nhịp quan sát" if language == "vi" else "Observation cadence") in text
     assert state == before
+
+
+@pytest.mark.parametrize("language", ["en", "vi"])
+def test_summary_distinguishes_neutral_trigger_from_changed_evidence(
+    tmp_path: Path, language: ReportLanguage
+) -> None:
+    watch = evaluate_watch(snapshot())
+    details = WatchDetails.from_decision(watch)
+    daily, four, hour = details.timeframes
+    condition = next(c for c in details.conditions if c.name == "long:close_above_prior_20_high")
+    before = ReportSnapshot(
+        ticker="BTCUSDT",
+        trade_date=date(2026, 12, 28),
+        rating="Hold",
+        watch_details=WatchDetails(
+            timeframes=(daily, four, hour.model_copy(update={"signal": "neutral"})),
+            conditions=(condition,),
+        ),
+    )
+    assert hour.latest_close_time is not None
+    current_time = hour.latest_close_time + timedelta(hours=1)
+    current_close = Decimal("48917.90123456")
+    current_threshold = Decimal("49175.80123456")
+    after = before.model_copy(
+        update={
+            "trade_date": date(2026, 12, 29),
+            "watch_details": WatchDetails(
+                timeframes=(
+                    daily,
+                    four,
+                    hour.model_copy(
+                        update={
+                            "signal": "neutral",
+                            "latest_close": current_close,
+                            "latest_close_time": current_time,
+                        }
+                    ),
+                ),
+                conditions=(
+                    condition.model_copy(
+                        update={"threshold": current_threshold, "as_of": current_time}
+                    ),
+                ),
+            ),
+        }
+    )
+    delta = compare_report(after, before)
+    context = report_context(
+        TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")}),
+        {
+            "asset_type": "crypto",
+            "company_of_interest": "BTCUSDT",
+            "trade_date": "2026-12-29",
+            "final_rating": "Hold",
+        },
+    )
+    assert context is not None
+    context = context.model_copy(
+        update={"delta": delta, "saved_delta": delta, "saved_run_created_at": current_time}
+    )
+
+    expected = (
+        (
+            "signal unchanged (neutral)",
+            "close price changed",
+            "threshold changed",
+            "evidence time updated",
+        )
+        if language == "en"
+        else (
+            "tín hiệu không đổi (neutral)",
+            "giá đóng thay đổi",
+            "ngưỡng thay đổi",
+            "thời điểm bằng chứng cập nhật",
+        )
+    )
+    for report in (
+        baseline_summary(context, language),
+        saved_comparison_summary(context, language),
+    ):
+        assert "neutral -> neutral" not in report
+        assert all(item in report for item in expected)
+
+    evidence = context.model_dump(mode="json")["delta"]["watch_details"]
+    assert evidence["timeframes"][2]["current"]["latest_close"] == str(current_close)
+    assert evidence["timeframes"][2]["current"][
+        "latest_close_time"
+    ] == current_time.isoformat().replace("+00:00", "Z")
+    assert evidence["conditions"][0]["current"]["threshold"] == str(current_threshold)

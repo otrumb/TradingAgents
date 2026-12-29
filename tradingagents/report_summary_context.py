@@ -7,6 +7,7 @@ from typing import Final
 from tradingagents.agents.schemas import PortfolioRating
 from tradingagents.dataflows.crypto_watch_models import WatchDecision
 from tradingagents.dataflows.crypto_watch_report import render_watch_details, render_watch_timing
+from tradingagents.report_delta import WatchDetailsDelta
 from tradingagents.report_futures_observation import render_4h_progress
 from tradingagents.report_language import ReportLanguage, label
 from tradingagents.report_measurements import ReportContext
@@ -165,6 +166,51 @@ def conflict_explanation(watch: WatchDecision, language: ReportLanguage) -> list
     ]
 
 
+def _watch_changes(
+    details: WatchDetailsDelta, language: ReportLanguage, separator: str
+) -> list[str]:
+    changes = []
+    for frame in details.timeframes:
+        previous, current = frame.previous, frame.current
+        if previous is None or current is None:
+            continue
+        threshold_changed = False
+        time_changed = previous.latest_close_time != current.latest_close_time
+        for condition in details.conditions:
+            before, after = condition.previous, condition.current
+            if condition.interval == frame.interval and before is not None and after is not None:
+                threshold_changed |= before.threshold != after.threshold
+                time_changed |= before.as_of != after.as_of
+        evidence = [
+            label(language, en, vi)
+            for changed, en, vi in (
+                (
+                    previous.latest_close != current.latest_close,
+                    "close price changed",
+                    "giá đóng thay đổi",
+                ),
+                (threshold_changed, "threshold changed", "ngưỡng thay đổi"),
+                (time_changed, "evidence time updated", "thời điểm bằng chứng cập nhật"),
+                (
+                    previous.status != current.status,
+                    "data status changed",
+                    "trạng thái dữ liệu thay đổi",
+                ),
+            )
+            if changed
+        ]
+        if previous.signal != current.signal:
+            signal = f"{previous.signal} -> {current.signal}"
+        elif evidence:
+            signal = (
+                label(language, "signal unchanged", "tín hiệu không đổi") + f" ({current.signal})"
+            )
+        else:
+            continue
+        changes.append(f"{frame.interval}{separator} " + ", ".join((signal, *evidence)))
+    return changes
+
+
 def baseline_summary(context: ReportContext | None, language: ReportLanguage) -> str:
     """Expose selected baseline without selecting or inferring another source."""
     heading = label(language, "Comparison baseline", "Mốc so sánh")
@@ -214,15 +260,7 @@ def baseline_summary(context: ReportContext | None, language: ReportLanguage) ->
             + ", ".join(context.snapshot.watch_reasons)
         )
     if delta.watch_details is not None:
-        for frame in delta.watch_details.timeframes:
-            if (
-                frame.previous is not None
-                and frame.current is not None
-                and frame.previous.signal != frame.current.signal
-            ):
-                changes.append(
-                    f"{frame.interval}: {frame.previous.signal} -> {frame.current.signal}"
-                )
+        changes.extend(_watch_changes(delta.watch_details, language, ":"))
     if changes:
         lines.append(
             "- "
@@ -251,13 +289,7 @@ def saved_comparison_summary(context: ReportContext | None, language: ReportLang
     )
     transitions = []
     if delta.watch_details is not None:
-        transitions.extend(
-            f"{frame.interval} {frame.previous.signal} -> {frame.current.signal}"
-            for frame in delta.watch_details.timeframes
-            if frame.previous is not None
-            and frame.current is not None
-            and frame.previous.signal != frame.current.signal
-        )
+        transitions.extend(_watch_changes(delta.watch_details, language, ""))
     if delta.watch_reasons is not None and delta.watch_reasons.changed:
         transitions.append(
             label(language, "WAIT reason", "Lý do WAIT")
