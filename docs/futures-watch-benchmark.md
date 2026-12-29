@@ -58,3 +58,20 @@ Use the P4.3 path JSON, not the funding-enriched JSON. Omit `--funding-root` for
 - Count equality as a hit. An adverse opening gap through the stop exits at the open. A favorable opening gap through the target fills conservatively at the target. If the open does not resolve the order and both levels are touched in one candle, report stop-first and target-first scenarios separately. These scenarios bracket the modeled OHLC ordering, not actual exchange fills.
 - Compare on identical entries, with funding-covered results restricted to the intersection across all exit arms. Exclude the entire early-exit bar for stop or target funding. Double fees and slippage only, not funding. Drawdown uses constant unit notional; it does not model leverage or liquidation.
 - The 2022–2025 and April–November 2026 windows are diagnostic, not independent holdouts. Do not select a target from these outputs and claim that either window confirms it. No live Watch rule changes.
+
+## P5.4: market regime diagnostics (offline)
+
+```powershell
+foreach ($window in 'baseline', 'apr-nov-2026') {
+    .\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p54 `
+        --archive-root $root --funding-root $root `
+        --baseline-json "$root\p4-$window.json" `
+        --p43-json "$root\p44-paths-$window.json" > "$root\p54-$window.json"
+    if ($LASTEXITCODE -ne 0) { break }
+}
+```
+
+- The trend label uses the finalized daily Watch prefix. An EMA20–EMA50 gap of at most 1% of EMA50 is `range`. Outside that band, price strictly on the trend side of EMA20 is `uptrend` or `downtrend`; price on the other side or equal to EMA20 is `pullback` or `recovery`, respectively.
+- The volatility label ranks current daily Wilder ATR14 divided by close against the previous 60 normalized values. An exact tie is `normal`; otherwise at most 20 values below current is `low`, at least 40 is `high`, and the rest is `normal`. Missing coverage is reported, not filled.
+- Coverage counts all hourly decisions, including `WAIT`. Performance partitions the original frozen P4.3 selections, without new entries or new overlap selection. Combined and directional cohorts were selected separately in P4; do not add them together. The proxy uses every selected stamp; signed funding and matched proxy use the same covered subset. Double fees and slippage only.
+- Both windows are descriptive. Trend labels share EMAs with the Watch gate, so zero signals in some regimes do not prove that trading those regimes would lose money. Small cells, regime composition, and incomplete funding coverage limit comparisons. No live filter or strategy change.
