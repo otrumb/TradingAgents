@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Final, TypedDict
 from zipfile import BadZipFile
 
+from .crypto_derivatives_models import Symbol
 from .crypto_p43a_funding import _price
 from .crypto_p43a_funding_input import Exit
 from .crypto_p52a_paths import FEE_SLIPPAGE, FrozenRow
@@ -196,6 +197,25 @@ def _summarize(archive: WatchSnapshot, window: Window, inputs: _Inputs) -> _Summ
     }
 
 
+def _read_funding_wire(path: Path, symbol: Symbol) -> tuple[FundingHistory | None, str | None]:
+    """Guard the path-based loader against changes between hashing and parsing."""
+    try:
+        before = path.stat()
+    except FileNotFoundError:
+        return None, None
+    raw = path.read_bytes()
+    history = load_funding_history(path, symbol)
+    unchanged_bytes = path.read_bytes() == raw
+    after = path.stat()
+    if (
+        not unchanged_bytes
+        or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino)
+        or (after.st_mtime_ns, after.st_ctime_ns) != (before.st_mtime_ns, before.st_ctime_ns)
+    ):
+        raise FundingReplayError(f"Funding wire changed during read: {path}")
+    return history, sha256(raw).hexdigest()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("p43-json", "baseline-json", "archive-root"):
@@ -223,17 +243,15 @@ def main() -> None:
         for selection in frozen.symbols:
             symbol = selection.symbol
             archive = load_watch_archive(args.archive_root, _ASSETS[symbol], window.end)
-            history = path = None
+            history = path = digest = None
             if args.funding_root is not None:
                 path = args.funding_root / f"p43a-{symbol}-funding-wire.json"
-                try:
-                    history = load_funding_history(path, symbol)
-                except FileNotFoundError:
-                    history = None
+                history, digest = _read_funding_wire(path, symbol)
             results[symbol] = {
                 "funding_wire": {
                     "path": str(path) if path is not None else None,
                     "loaded_slots": len(history.by_slot) if history is not None else None,
+                    "sha256": digest,
                 },
                 **_summarize(archive, window, _Inputs(selection, symbols[symbol], history)),
             }

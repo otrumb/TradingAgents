@@ -17,9 +17,10 @@ from .crypto_p52a_report import _NetStats
 from .crypto_p54_regime import Trend, Volatility
 from .crypto_p55_metrics import _price_rows, _Sample, _sample
 from .crypto_watch_benchmark import Window, _json_value
-from .crypto_watch_funding import FundingHistory, FundingReplayError, load_funding_history
+from .crypto_watch_funding import FundingHistory, FundingReplayError
 from .crypto_watch_p43 import CohortName
 from .crypto_watch_p52a import _read_frozen
+from .crypto_watch_p54 import _read_funding_wire
 
 
 class _Matched(BaseModel, frozen=True):
@@ -43,6 +44,7 @@ class _Cell(BaseModel, frozen=True):
 
 class _Wire(BaseModel, frozen=True):
     loaded_slots: int | None
+    sha256: str | None = None
 
 
 class _Symbol(BaseModel, frozen=True):
@@ -165,17 +167,14 @@ def _audit_symbol(
 
 
 def _load_wire(
-    path: Path, selection: Selection, expected_slots: int | None
+    path: Path, selection: Selection, expected: _Wire
 ) -> tuple[FundingHistory | None, str | None]:
-    try:
-        digest = sha256(path.read_bytes()).hexdigest()
-    except FileNotFoundError:
-        if expected_slots is not None:
-            raise
-        return None, None
-    history = load_funding_history(path, selection.symbol)
-    if len(history.by_slot) != expected_slots or sha256(path.read_bytes()).hexdigest() != digest:
-        raise FundingReplayError(f"P5.4 funding wire slot count mismatch or input changed: {path}")
+    history, digest = _read_funding_wire(path, selection.symbol)
+    if expected.sha256 is not None and expected.sha256 != digest:
+        raise FundingReplayError(f"P5.4 funding wire SHA-256 mismatch: {path}")
+    slots = len(history.by_slot) if history is not None else None
+    if slots != expected.loaded_slots:
+        raise FundingReplayError(f"P5.4 funding wire slot count mismatch: {path}")
     return history, digest
 
 
@@ -198,16 +197,27 @@ def main() -> None:
         ):
             raise FundingReplayError("P5.4 P4.3 source, window, cost or symbol lineage mismatch")
         symbols = {}
+        wires = {
+            selection.symbol: _load_wire(
+                args.funding_root / f"p43a-{selection.symbol}-funding-wire.json",
+                selection,
+                p54.symbols[selection.symbol].funding_wire,
+            )
+            for selection in p43.symbols
+        }
         with localcontext(Context(prec=28)):
             for selection in p43.symbols:
                 source = p54.symbols[selection.symbol]
-                path = args.funding_root / f"p43a-{selection.symbol}-funding-wire.json"
-                history, digest = _load_wire(path, selection, source.funding_wire.loaded_slots)
+                history, digest = wires[selection.symbol]
+                provenance = "unpinned" if digest is not None else "absent"
+                if source.funding_wire.sha256 is not None:
+                    provenance = "verified"
                 cohorts = _audit_symbol(source, selection, window, history=history)
                 symbols[selection.symbol] = {
                     "funding_wire": {
                         "sha256": digest,
                         "loaded_slots": source.funding_wire.loaded_slots,
+                        "provenance": provenance,
                     },
                     "cohorts": {
                         name: {group: asdict(value) for group, value in cells.items()}

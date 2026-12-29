@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import asdict
 from datetime import timedelta
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,7 @@ from tradingagents.dataflows.crypto_watch_models import WatchCandle, WatchSeries
 from tradingagents.dataflows.crypto_watch_p43 import PROTOCOL, FrozenSymbol, replay_symbol
 from tradingagents.dataflows.crypto_watch_p43_paths import HORIZONS
 from tradingagents.dataflows.crypto_watch_p54 import _decision_hours, main
+from tradingagents.dataflows.crypto_watch_p55 import main as audit_main
 
 
 @pytest.mark.parametrize(
@@ -174,6 +176,7 @@ def test_cli_keeps_full_proxy_and_matches_exact_only_on_covered_stamps(
     main()
 
     btc = json.loads(capsys.readouterr().out)["symbols"]["BTCUSDT"]
+    assert btc["funding_wire"]["sha256"] == sha256(funding.read_bytes()).hexdigest()
     cover = btc["coverage"]["all"]
     assert cover["hours"] == 169
     assert cover["consider_long"] == 2 and cover["wait"] == 167
@@ -207,3 +210,74 @@ def test_cli_rejects_original_p4_aggregate_drift(
     assert error.value.code == 2
     assert "P4.1 parity mismatch" in captured.err
     assert not captured.out
+
+
+@pytest.mark.parametrize("has_wire", [True, False])
+def test_audit_checks_wire_provenance_even_when_unused_slot_cannot_change_returns(
+    sources: tuple[Path, Path],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    has_wire: bool,
+) -> None:
+    _, wire = sources
+    if has_wire:
+        wire.write_text(
+            json.dumps(
+                [
+                    {
+                        "symbol": "BTCUSDT",
+                        "fundingTime": _ms(CUTOFF + 192 * HOUR),
+                        "fundingRate": "0.01",
+                        "markPrice": "125",
+                    }
+                ]
+            )
+        )
+    main()
+    original = capsys.readouterr().out
+    p54 = wire.with_name("p54.json")
+    p54.write_text(original)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "p55",
+            "--p54-json",
+            str(p54),
+            "--p43-json",
+            str(wire.with_name("p43.json")),
+            "--funding-root",
+            str(wire.parent),
+        ],
+    )
+
+    audit_main()
+    verified = json.loads(capsys.readouterr().out)["symbols"]["BTCUSDT"]
+    if not has_wire:
+        assert verified["funding_wire"] == {
+            "sha256": None,
+            "loaded_slots": None,
+            "provenance": "absent",
+        }
+        return
+
+    wire.write_bytes(wire.read_bytes().replace(b'"0.01"', b'"0.02"'))
+    with pytest.raises(SystemExit) as error:
+        audit_main()
+    rejected = capsys.readouterr()
+    assert error.value.code == 2
+    assert "funding wire SHA-256 mismatch" in rejected.err
+    assert not rejected.out
+    assert verified["funding_wire"]["provenance"] == "verified"
+
+    legacy = json.loads(original)
+    del legacy["symbols"]["BTCUSDT"]["funding_wire"]["sha256"]
+    p54.write_text(json.dumps(legacy))
+    audit_main()
+    unpinned = json.loads(capsys.readouterr().out)["symbols"]["BTCUSDT"]
+    assert unpinned["funding_wire"] == {
+        "sha256": sha256(wire.read_bytes()).hexdigest(),
+        "loaded_slots": 1,
+        "provenance": "unpinned",
+    }
+    assert unpinned["cohorts"] == verified["cohorts"]
