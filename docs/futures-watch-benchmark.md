@@ -75,3 +75,19 @@ foreach ($window in 'baseline', 'apr-nov-2026') {
 - The volatility label ranks current daily Wilder ATR14 divided by close against the previous 60 normalized values. An exact tie is `normal`; otherwise at most 20 values below current is `low`, at least 40 is `high`, and the rest is `normal`. Missing coverage is reported, not filled.
 - Coverage counts all hourly decisions, including `WAIT`. Performance partitions the original frozen P4.3 selections, without new entries or new overlap selection. Combined and directional cohorts were selected separately in P4; do not add them together. The proxy uses every selected stamp; signed funding and matched proxy use the same covered subset. Double fees and slippage only.
 - Both windows are descriptive. Trend labels share EMAs with the Watch gate, so zero signals in some regimes do not prove that trading those regimes would lose money. Small cells, regime composition, and incomplete funding coverage limit comparisons. No live filter or strategy change.
+
+## P5.5A/B/C: funding coverage and historical stability (offline)
+
+```powershell
+foreach ($window in 'baseline', 'apr-nov-2026') {
+    .\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p55 `
+        --p54-json "$root\p54-$window.json" `
+        --p43-json "$root\p44-paths-$window.json" `
+        --funding-root $root > "$root\p55-$window.json"
+    if ($LASTEXITCODE -ne 0) { break }
+}
+```
+
+- Use the corresponding P5.4 and P4.3 outputs and local funding wires. The audit checks source and cohort lineage, verifies the P5.4 returns, and keeps the original 168h stop-or-expiry entries and group assignments. It does not load candles or reselect trades.
+- Compare proxy expectancy for the full, covered, and missing samples. The selection effect is covered proxy minus full proxy; the funding effect is signed-funding expectancy minus covered proxy on the same stamps. With a loaded wire, a path that crosses no counted settlement slots has known zero funding, distinct from a missing required slot. The proxy is never substituted for missing exact funding.
+- Report median and leave-best/worst-out sensitivity for each cost arm; effects and sensitivity statistics are unavailable below two observations. Double fees and slippage, not funding. UTC-year buckets use the decision stamp, with original outcomes and cutoffs unchanged. This is a historical stability check, not independent validation or a walk-forward test. No bootstrap or WAIT counterfactuals.
