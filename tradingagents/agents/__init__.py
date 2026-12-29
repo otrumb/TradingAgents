@@ -1,8 +1,10 @@
+from types import FunctionType
+from typing import TYPE_CHECKING
+
 from .analysts.fundamentals_analyst import create_fundamentals_analyst
 from .analysts.market_analyst import create_market_analyst
 from .analysts.news_analyst import create_news_analyst
 from .analysts.sentiment_analyst import create_sentiment_analyst
-from .managers.portfolio_manager import create_portfolio_manager
 from .managers.research_manager import create_research_manager
 from .researchers.bear_researcher import create_bear_researcher
 from .researchers.bull_researcher import create_bull_researcher
@@ -11,6 +13,9 @@ from .risk_mgmt.conservative_debator import create_conservative_debator
 from .risk_mgmt.neutral_debator import create_neutral_debator
 from .state import AgentState, InvestDebateState, RiskDebateState
 from .trader.trader import create_trader
+
+if TYPE_CHECKING:
+    from .managers.portfolio_manager import create_portfolio_manager
 
 __all__ = [
     "AgentState",
@@ -29,3 +34,12 @@ __all__ = [
     "create_sentiment_analyst",
     "create_trader",
 ]
+
+
+def __getattr__(name: str) -> FunctionType:
+    if name == "create_portfolio_manager":
+        # The manager imports relative_run, which imports agents.schemas.
+        from .managers.portfolio_manager import create_portfolio_manager
+
+        return create_portfolio_manager
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
