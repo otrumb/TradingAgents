@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -104,9 +104,18 @@ def _state(source: WatchSnapshot, context: CryptoContext | None) -> dict[str, st
 @pytest.mark.parametrize("language", ["en", "vi"])
 @pytest.mark.parametrize("asset", ["BTC", "ETH"])
 def test_later_mark_compares_both_boundaries_without_changing_report_authority(
-    tmp_path: Path, language: ReportLanguage, asset: Asset
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: ReportLanguage, asset: Asset
 ) -> None:
     source = _snapshot(asset)
+    assert source.observable_at is not None
+    created_at = source.observable_at + timedelta(hours=1)
+
+    class ReportClock(datetime):
+        @classmethod
+        def now(cls) -> datetime:
+            return created_at
+
+    monkeypatch.setattr("tradingagents.reporting.datetime", ReportClock)
     state = _state(source, _context(source))
     baseline = decision_summary(_state(source, None), language)
 
@@ -143,6 +152,9 @@ def test_later_mark_compares_both_boundaries_without_changing_report_authority(
     decision, scenarios = report.split(heading, 1)
     observation, detail = scenarios.split("\n\n", 1)
     assert decision.endswith(baseline_decision)
+    due = "2024-05-01 02:00 UTC" if language == "en" else "2024-05-01 09:00 ICT"
+    assert due in decision.removesuffix(baseline_decision)
+    assert due not in scenarios
     assert mark in detail.splitlines() and mark not in observation
     assert [line for line in detail.splitlines() if not line.startswith(prefix)] == [
         line for line in baseline_detail.splitlines() if not line.startswith(prefix)

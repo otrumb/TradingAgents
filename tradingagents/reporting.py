@@ -7,7 +7,7 @@ run produces the same on-disk report tree a CLI run does.
 """
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from tradingagents.agents.futures_outlook import OutlookGenerationDiagnostic
@@ -42,15 +42,20 @@ def analyst_names(keys) -> list[str]:
 
 
 def _header(
-    ticker: str, final_state: dict, settings: dict | None, language: ReportLanguage = "en"
+    ticker: str,
+    state: dict,
+    settings: dict | None,
+    *,
+    language: ReportLanguage = "en",
+    report_created_at: datetime | None = None,
 ) -> str:
-    """The report's title and what produced it: analysis date, version, models, analysts, vendors."""
+    created_at = datetime.now() if report_created_at is None else report_created_at
     return markdown_header(
         ticker,
-        final_state,
+        state,
         settings,
         language=language,
-        generated=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        generated=created_at.strftime("%Y-%m-%d %H:%M:%S"),
     )
 
 
@@ -139,9 +144,15 @@ def _section_parts(final_state: dict) -> list[tuple[str, str, list[tuple[str, st
 
 
 def _report_parts(
-    final_state: dict, language: ReportLanguage = "en", *, context: ReportContext | None = None
+    final_state: dict,
+    language: ReportLanguage = "en",
+    *,
+    context: ReportContext | None = None,
+    report_created_at: datetime | None = None,
 ) -> list[tuple[str, str, list[tuple[str, str, str]]]]:
-    parts = structured_parts(final_state, language, context=context)
+    parts = structured_parts(
+        final_state, language, context=context, report_created_at=report_created_at
+    )
     if final_state.get("asset_type") != "crypto":
         parts.extend(_section_parts(final_state))
     return parts
@@ -164,12 +175,18 @@ def write_report_tree(
     Reusing a directory replaces the generated report files, removing sections
     absent from this run and disabled HTML. Other files and directories are kept.
     """
+    report_created_at = datetime.now()
     save_path = Path(save_path)
     (save_path / "evidence" / "report_run.json").unlink(missing_ok=True)
     language = resolve_report_language(
         final_state.get("asset_type"), (settings or {}).get("output_language")
     )
-    parts = _report_parts(final_state, language, context=report_context)
+    parts = _report_parts(
+        final_state,
+        language,
+        context=report_context,
+        report_created_at=report_created_at.astimezone(UTC),
+    )
     if final_state.get("asset_type") == "crypto":
         parts.extend(measurement_parts(report_context))
     artifacts = parts + (
@@ -243,9 +260,14 @@ def write_report_tree(
         content = "\n\n".join(f"### {agent}\n{text}" for agent, _filename, text in written)
         sections.append(f"## {heading}\n\n{content}")
 
-    (save_path / "complete_report.md").write_text(
-        _header(ticker, final_state, settings, language) + "\n\n".join(sections), encoding="utf-8"
+    header = _header(
+        ticker,
+        final_state,
+        settings,
+        language=language,
+        report_created_at=report_created_at,
     )
+    (save_path / "complete_report.md").write_text(header + "\n\n".join(sections), encoding="utf-8")
     if html:
         from tradingagents.report_html import render_report
 

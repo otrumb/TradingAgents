@@ -1,6 +1,6 @@
 """Allowlisted typed projections for consolidated reports."""
 
-from datetime import UTC, date
+from datetime import UTC, date, datetime
 
 from tradingagents.crypto_pattern_report import (
     render_legacy_patterns,
@@ -24,6 +24,7 @@ from tradingagents.report_summary_context import (
     baseline_summary,
     saved_comparison_summary,
 )
+from tradingagents.report_timing import render_candle_freshness
 
 ReportParts = list[tuple[str, str, list[tuple[str, str, str]]]]
 
@@ -36,7 +37,11 @@ REVIEW_LABEL = (
 
 
 def structured_parts(
-    state: dict, language: ReportLanguage = "en", *, context: ReportContext | None = None
+    state: dict,
+    language: ReportLanguage = "en",
+    *,
+    context: ReportContext | None = None,
+    report_created_at: datetime | None = None,
 ) -> ReportParts:
     """Watch details and relative baseline already belong to Decision Summary.
 
@@ -53,7 +58,8 @@ def structured_parts(
         has_prior = observation is not None and observation.status == "available"
         snapshot = (
             WatchSnapshot.model_validate_json(state["crypto_futures_watch_evidence"])
-            if (heading or has_prior) and state.get("crypto_futures_watch_evidence")
+            if (heading or has_prior or report_created_at is not None)
+            and state.get("crypto_futures_watch_evidence")
             else None
         )
         mark = (
@@ -62,7 +68,10 @@ def structured_parts(
                 snapshot,
                 date.fromisoformat(state["trade_date"]),
             )
-            if snapshot is not None and state.get("crypto_context_data") and state.get("trade_date")
+            if (heading or has_prior)
+            and snapshot is not None
+            and state.get("crypto_context_data")
+            and state.get("trade_date")
             else None
         )
         prior_levels = render_prior_levels(
@@ -93,6 +102,7 @@ def structured_parts(
                 prior_levels = prior_levels.replace(
                     f"{price:f} USDT ({full_source});", f"({short_source});"
                 )
+        freshness = render_candle_freshness(snapshot, report_created_at, language)
         if compact:
             compact += "\n\n"
         if heading and has_prior:
@@ -106,7 +116,7 @@ def structured_parts(
             + "\n"
             + saved_comparison_summary(context, language)
             + "\n"
-            + summary
+            + "\n\n".join(filter(None, (freshness, summary)))
         )
     if summary:
         parts.append(
