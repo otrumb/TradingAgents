@@ -163,6 +163,32 @@ def test_nearby_4h_reference_uses_matching_closed_condition_without_reactions(va
     assert "Recent reactions" not in report
 
 
+@pytest.mark.parametrize(
+    ("asset", "raw_ema", "display"),
+    [
+        ("BTC", "48892.67716364989900025372283", "≈48892.68"),
+        ("ETH", "1563.490429568707639932183066", "≈1563.49"),
+        ("ETH", "1563.49000000", "1563.49"),
+    ],
+)
+def test_nearby_4h_ema_marks_rounding_only_when_value_changes(
+    asset: Asset, raw_ema: str, display: str
+) -> None:
+    snapshot = _snapshot(asset)
+    watch = evaluate_watch(snapshot)
+    condition = next(
+        c for c in watch.conditions if c.interval == "4h" and c.name == "long:close_above_ema20"
+    )
+    condition = condition.model_copy(update={"threshold": Decimal(raw_ema)})
+    watch = watch.model_copy(update={"conditions": (condition,)})
+
+    report = render_observation_group(snapshot, ObservationEvidence(watch, None, None, None), "en")
+
+    (line,) = [line for line in report.splitlines() if "Nearby 4h reference" in line]
+    assert f"EMA20 {display} (" in line
+    assert watch.model_dump(mode="json")["conditions"][0]["threshold"] == raw_ema
+
+
 @pytest.mark.parametrize("language", ["en", "vi"])
 def test_nearer_eth_4h_reference_is_visible_alongside_confirmed_neckline(
     language: ReportLanguage,

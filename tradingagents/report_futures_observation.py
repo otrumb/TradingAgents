@@ -333,7 +333,9 @@ def _nearby_4h_reference(
         "observation only; not a frozen level, rolling threshold, or stop",
         "chỉ quan sát; không phải mốc cố định, ngưỡng cuốn chiếu hay dừng lỗ",
     )
-    return f"  - {heading}: {label(language, *title)} {level:f} ({note})."
+    price = f"{level:.2f}" if title[0] == "EMA20" else f"{level:f}"
+    approximation = "≈" if Decimal(price) != level else ""
+    return f"  - {heading}: {label(language, *title)} {approximation}{price} ({note})."
 
 
 def render_observation_group(
