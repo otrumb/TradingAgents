@@ -25,6 +25,7 @@ from tradingagents.report_summary_context import (
     saved_comparison_summary,
 )
 from tradingagents.report_timing import render_candle_freshness
+from tradingagents.report_watch_history import render_watch_history
 
 ReportParts = list[tuple[str, str, list[tuple[str, str, str]]]]
 
@@ -102,6 +103,7 @@ def structured_parts(
                 prior_levels = prior_levels.replace(
                     f"{price:f} USDT ({full_source});", f"({short_source});"
                 )
+        history = render_watch_history(context.watch_history, language) if context else ""
         freshness = render_candle_freshness(snapshot, report_created_at, language)
         if compact:
             compact += "\n\n"
@@ -116,7 +118,7 @@ def structured_parts(
             + "\n"
             + saved_comparison_summary(context, language)
             + "\n"
-            + "\n\n".join(filter(None, (freshness, summary)))
+            + "\n\n".join(filter(None, (freshness, history, summary)))
         )
     if summary:
         parts.append(

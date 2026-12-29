@@ -17,8 +17,9 @@ from tradingagents.dataflows.crypto_forecast_models import (
 )
 from tradingagents.dataflows.crypto_forecast_scoring import aggregate_forecasts, score_forecast
 from tradingagents.dataflows.crypto_models import FrozenModel
+from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchSnapshot
-from tradingagents.dataflows.symbols import crypto_base
+from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
 from tradingagents.forecast_cohort_reporting import (
     comparison_document,
     comparison_lines,
@@ -36,6 +37,7 @@ from tradingagents.report_delta import (
 from tradingagents.report_entry_quality import EntryQuality as EntryQuality
 from tradingagents.report_prior_levels import PriorLevelObservation, observe_prior_levels
 from tradingagents.report_runs import ReportRunMetadata
+from tradingagents.report_watch_history import WatchHistory, observe_watch_history
 
 
 class ReportContext(FrozenModel):
@@ -57,6 +59,7 @@ class ReportContext(FrozenModel):
         "available", "unavailable_missing_comparable_watch_details"
     ] = "unavailable_missing_comparable_watch_details"
     prior_level_observation: PriorLevelObservation | None = None
+    watch_history: WatchHistory = WatchHistory(status="missing_authenticated_watch")
 
 
 def report_context(
@@ -156,6 +159,22 @@ def report_context(
         if saved_run is not None
         else None
     )
+    history_anchor = None
+    if (
+        saved_watch_comparable
+        and saved_run is not None
+        and prior_watch is not None
+        and normalize_symbol(saved_run.ticker) == normalize_symbol(current.ticker)
+        and saved_run.trade_date <= current.trade_date
+    ):
+        anchor = evaluate_watch(prior_watch)
+        if (
+            anchor.asset == crypto_base(saved_run.ticker)
+            and anchor.action == saved_run.snapshot.watch_action
+            and WatchDetails.from_decision(anchor) == saved_run.snapshot.watch_details
+            and saved_run.snapshot.watch_reasons in (None, anchor.reasons)
+        ):
+            history_anchor = prior_watch
     saved_delta = (
         compare_report(current, comparable_saved) if comparable_saved is not None else None
     )
@@ -180,6 +199,9 @@ def report_context(
         prior_level_observation=observe_prior_levels(prior_watch, evidence)
         if saved_run is not None
         else None,
+        watch_history=observe_watch_history(
+            history_anchor, evidence if forecast is not None else None
+        ),
         delta=delta,
         prior_run_created_at=prior_run.created_at if prior_run is not None else None,
         delta_scope=(

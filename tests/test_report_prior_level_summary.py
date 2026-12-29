@@ -102,6 +102,9 @@ def test_frozen_level_summary_uses_current_close_streak_and_eligible_mark(
     prefix, reference = summary.split(heading, 1)
     assert prefix.endswith(before)
     assert reference.endswith(rolling)
+    timeline = "Watch state timeline" if language == "en" else "Diễn biến trạng thái Watch"
+    assert timeline in prefix.removesuffix(before)
+    assert timeline not in reference
     if latest_side is None:
         assert reaction_heading not in summary
         old = prefix.removesuffix(before)
