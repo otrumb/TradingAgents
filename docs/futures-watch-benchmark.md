@@ -89,5 +89,26 @@ foreach ($window in 'baseline', 'apr-nov-2026') {
 ```
 
 - Use the corresponding P5.4 and P4.3 outputs and local funding wires. The audit checks source and cohort lineage, verifies the P5.4 returns, and keeps the original 168h stop-or-expiry entries and group assignments. It does not load candles or reselect trades.
+- New P5.4 outputs pin each loaded funding wire with SHA-256. P5.5 verifies that digest before repricing; legacy outputs without a digest remain readable as `unpinned`, and a run without a wire reports `absent`.
 - Compare proxy expectancy for the full, covered, and missing samples. The selection effect is covered proxy minus full proxy; the funding effect is signed-funding expectancy minus covered proxy on the same stamps. With a loaded wire, a path that crosses no counted settlement slots has known zero funding, distinct from a missing required slot. The proxy is never substituted for missing exact funding.
 - Report median and leave-best/worst-out sensitivity for each cost arm; effects and sensitivity statistics are unavailable below two observations. Double fees and slippage, not funding. UTC-year buckets use the decision stamp, with original outcomes and cutoffs unchanged. This is a historical stability check, not independent validation or a walk-forward test. No bootstrap or WAIT counterfactuals.
+
+## P5.5D: WAIT opportunity protocol (offline)
+
+```powershell
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p55d --archive-root $root --funding-root $root --asset BTC ETH --start 2022-01-01 --end 2026-01-01 > "$root\p55d-baseline.json"
+.\.venv\Scripts\python.exe -m tradingagents.dataflows.crypto_watch_p55d --archive-root $root --funding-root $root --asset BTC ETH --start 2026-04-01 --end 2026-12-01 > "$root\p55d-apr-nov-2026.json"
+```
+
+Separate unsigned price behavior following WAIT from hypothetical trades. WAIT has no win rate. A counterfactual direction must be known at the decision, never inferred from subsequent price action:
+
+| Arm | Eligibility at WAIT | Reference |
+| --- | --- | --- |
+| A | No position over the same resolved opportunity | Zero return, not a win |
+| B | Neutral 1d bias; directional 4h and 1h agree | That shared direction |
+| C | Directional 1d and 4h agree; neutral 1h trigger | That shared direction |
+| D | Directional 1d and 1h agree; neutral 4h setup | That shared direction |
+
+Require healthy data on all three timeframes for B/C/D. Evaluate at the existing UTC hourly `:00:09` clock and use only the exact next eligible finalized hourly open. Keep the original structural stop convention: prior-three 4h low for Long or high for Short, excluding the latest finalized 4h candle. Reject non-adverse stop geometry; require contiguous finalized outcomes before the window cutoff. The 168h trade comparison uses first inclusive stop touch with adverse gaps priced at the open, or expiry, with no target. Missing paths are not zero returns. Assess non-overlapping outcomes per cohort, not combined across arms as a portfolio. Use the existing assumed costs and compare signed funding only on covered samples. These are diagnostics on previously viewed windows, not independent validation of a new rule.
+
+The 4/24/72/168h WAIT panels describe price movement, not a direction chosen after the fact. B/C/D reserve non-overlapping 168h windows before pricing, with no backfill for unresolved entries. Omit `--funding-root` for proxy-only output. The next-directional timing is descriptive and right-censored at the decision-window boundary.
