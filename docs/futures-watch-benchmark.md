@@ -112,3 +112,16 @@ Separate unsigned price behavior following WAIT from hypothetical trades. WAIT h
 Require healthy data on all three timeframes for B/C/D. Evaluate at the existing UTC hourly `:00:09` clock and use only the exact next eligible finalized hourly open. Keep the original structural stop convention: prior-three 4h low for Long or high for Short, excluding the latest finalized 4h candle. Reject non-adverse stop geometry; require contiguous finalized outcomes before the window cutoff. The 168h trade comparison uses first inclusive stop touch with adverse gaps priced at the open, or expiry, with no target. Missing paths are not zero returns. Assess non-overlapping outcomes per cohort, not combined across arms as a portfolio. Use the existing assumed costs and compare signed funding only on covered samples. These are diagnostics on previously viewed windows, not independent validation of a new rule.
 
 The 4/24/72/168h WAIT panels describe price movement, not a direction chosen after the fact. B/C/D reserve non-overlapping 168h windows before pricing, with no backfill for unresolved entries. Omit `--funding-root` for proxy-only output. The next-directional timing is descriptive and right-censored at the decision-window boundary.
+
+## P5.7: run the locked ETH group C holdout
+
+Use the [locked protocol](futures-watch-eth-c-holdout.md) unchanged. Both commands refuse to read holdout inputs before `2028-01-01T00:00:00Z`. A local Git checkout with the pinned protocol and replay blobs is required. Input preparation verifies contiguous ETH candles, warmup and archive checksums, and validates the funding wire. Valid sparse funding is allowed; the locked coverage floor applies to resolved opportunities.
+
+```powershell
+$funding = $root # Contains p43a-ETHUSDT-funding-wire.json.
+$output = 'D:\path\to\existing-local-output' # Outside the checkout.
+.\.venv\Scripts\python.exe -B -m tradingagents.dataflows.crypto_watch_eth_c_holdout --archive-root $root --funding-root $funding --preflight-only
+.\.venv\Scripts\python.exe -B -m tradingagents.dataflows.crypto_watch_eth_c_holdout --archive-root $root --funding-root $funding --output-dir $output
+```
+
+Preflight does not score trades or publish a result. A scoring run publishes only ETHUSDT group C under `eth-c-holdout-2027/` and rejects an existing destination. Treat `manifest.json` as the completion marker; it records inputs, pins, UTC times and the SHA-256 of `result.json`. Evidence rejection or `INCONCLUSIVE` is not a failed strategy result. `ADVANCE_TO_RESEARCH` grants no live authority.
