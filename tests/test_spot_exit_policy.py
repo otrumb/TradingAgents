@@ -91,8 +91,10 @@ def test_manager_sell_obeys_serialized_authorization(monkeypatch, structured, po
     decision = PortfolioDecision(
         rating=PortfolioRating.SELL, executive_summary="Avoid", investment_thesis="Weak"
     )
-    monkeypatch.setattr(pm, "bind_structured", lambda *args: None)
-    monkeypatch.setattr(pm, "invoke_structured", lambda *args: decision if structured else None)
+    monkeypatch.setattr(pm, "bind_structured", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        pm, "invoke_structured", lambda *args, **kwargs: decision if structured else None
+    )
     node = pm.create_portfolio_manager(
         SimpleNamespace(invoke=lambda prompt: AIMessage("**Rating**: Sell"))
     )
@@ -113,8 +115,8 @@ def test_manager_rejects_malformed_allocation(monkeypatch, payload):
     state.update(
         investment_plan="research", trader_investment_plan="trader", spot_allocation_data=payload
     )
-    monkeypatch.setattr(pm, "bind_structured", lambda *args: None)
-    monkeypatch.setattr(pm, "invoke_structured", lambda *args: None)
+    monkeypatch.setattr(pm, "bind_structured", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pm, "invoke_structured", lambda *args, **kwargs: None)
     node = pm.create_portfolio_manager(
         SimpleNamespace(invoke=lambda prompt: AIMessage("**Rating**: Sell"))
     )
@@ -126,8 +128,8 @@ def test_manager_rejects_malformed_allocation(monkeypatch, payload):
 def test_manager_missing_allocation_does_not_invent_trade(monkeypatch):
     state = Propagator().create_initial_state("ETHUSD", "2024-01-02", "stock")
     state.update(investment_plan="research", trader_investment_plan="trader")
-    monkeypatch.setattr(pm, "bind_structured", lambda *args: None)
-    monkeypatch.setattr(pm, "invoke_structured", lambda *args: None)
+    monkeypatch.setattr(pm, "bind_structured", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pm, "invoke_structured", lambda *args, **kwargs: None)
     node = pm.create_portfolio_manager(
         SimpleNamespace(invoke=lambda prompt: AIMessage("**Rating**: Sell"))
     )

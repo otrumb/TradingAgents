@@ -93,8 +93,7 @@ def relative_prompt(state: dict) -> str:
         "Only absolute rating drives Spot action and sizing. Give your own ETH-vs-BTC outlook "
         "over the next 7 days, using compact ETHBTC facts plus debate evidence. "
         "Do not copy the deterministic baseline as your AI judgment. "
-        "Missing evidence warrants REVIEW. Add explicit line **Relative 7-Day Bias**: "
-        "ETH_OUTPERFORM / NEUTRAL / BTC_OUTPERFORM / REVIEW.\n" + facts + "\n"
+        "Missing evidence warrants REVIEW.\n" + facts + "\n"
     )
 
 

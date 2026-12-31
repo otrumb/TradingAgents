@@ -57,8 +57,10 @@ def test_manager_derives_spot_action_and_keeps_journal_rating(
     decision = PortfolioDecision(
         rating=PortfolioRating.SELL, executive_summary="Avoid", investment_thesis="Weak"
     )
-    monkeypatch.setattr(pm, "bind_structured", lambda *args: None)
-    monkeypatch.setattr(pm, "invoke_structured", lambda *args: decision if structured else None)
+    monkeypatch.setattr(pm, "bind_structured", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        pm, "invoke_structured", lambda *args, **kwargs: decision if structured else None
+    )
     prompts = []
 
     def invoke(prompt):
@@ -136,8 +138,8 @@ def test_historical_watch_uses_trade_day_cutoff_without_exchange_clock(monkeypat
 
 def completed_state(monkeypatch):
     state = state_for()
-    monkeypatch.setattr(pm, "bind_structured", lambda *args: None)
-    monkeypatch.setattr(pm, "invoke_structured", lambda *args: None)
+    monkeypatch.setattr(pm, "bind_structured", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pm, "invoke_structured", lambda *args, **kwargs: None)
     state.update(
         pm.create_portfolio_manager(
             SimpleNamespace(invoke=lambda prompt: AIMessage("**Rating**: Sell\n\nOriginal prose"))
