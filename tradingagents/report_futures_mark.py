@@ -3,56 +3,19 @@
 from datetime import UTC, date
 from decimal import Decimal, localcontext
 
-from tradingagents.dataflows.crypto_context import endpoints
-from tradingagents.dataflows.crypto_models import CryptoContext, Metric
+from tradingagents.dataflows.crypto_live_models import LiveCryptoContext
+from tradingagents.dataflows.crypto_models import Metric
 from tradingagents.dataflows.crypto_watch_models import WatchSnapshot
+from tradingagents.dataflows.futures_live_mark import premium_index_evidence
 from tradingagents.report_language import ReportLanguage, label
 
 
-def current_mark(context: CryptoContext, snapshot: WatchSnapshot, run_date: date) -> Metric | None:
+def current_mark(
+    context: LiveCryptoContext, snapshot: WatchSnapshot, run_date: date
+) -> Metric | None:
     """Accept only recorded current-run premiumIndex evidence, not a Watch input."""
-    if (
-        context.asset != snapshot.asset
-        or snapshot.as_of is not None
-        or snapshot.server_time is None
-        or snapshot.server_time.astimezone(UTC).date() != run_date
-        or not snapshot.series[2].candles
-    ):
-        return None
-    latest = snapshot.series[2].candles[-1]
-    endpoint = f"{snapshot.source}/fapi/v1/premiumIndex?symbol={snapshot.symbol}"
-    matches = [row for row in context.snapshots if row.endpoint == endpoint]
-    if len(matches) != 1:
-        return None
-    row = matches[0]
-    if (
-        row.source != "binance"
-        or row.venue != "Binance USD-M Futures"
-        or row.coverage != snapshot.symbol
-        or row.failure is not None
-        or row.fetched_at.astimezone(UTC).date() != run_date
-    ):
-        return None
-    marks = [metric for metric in row.metrics if metric.name == "mark_price"]
-    if len(marks) != 1:
-        return None
-    mark = marks[0]
-    policy = next(
-        (spec for spec in endpoints(context.asset, row.fetched_at) if spec.url == endpoint), None
-    )
-    if (
-        policy is None
-        or mark.coverage != snapshot.symbol
-        or mark.unit != "USDT"
-        or mark.value is None
-        or mark.value <= 0
-        or mark.observed_at is None
-        or mark.observed_at.astimezone(UTC).date() != run_date
-        or mark.observed_at <= latest.close_time
-        or mark.freshness(row.fetched_at, policy.max_age) != "fresh"
-    ):
-        return None
-    return mark
+    premium = premium_index_evidence(context, snapshot, run_date)
+    return premium.mark.metric if premium is not None and premium.mark is not None else None
 
 
 def price_distance(first: Decimal, second: Decimal) -> str:
