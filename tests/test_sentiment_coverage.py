@@ -38,6 +38,31 @@ def run_analyst(
     return sentiment.create_sentiment_analyst(llm)(STATE), llm
 
 
+def test_repeated_news_and_single_author_do_not_inflate_full_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    article = "### Guidance (source: Wire)\nRaised outlook\nLink: https://example.org/a\n\n"
+    news = article * 4 + article.replace("Raised", "Cut")
+    result, llm = run_analyst(
+        monkeypatch, (news, ST + "\n[2026-01-15 · @User · Bullish] Again", RD)
+    )
+    invoke = llm.with_structured_output.return_value.invoke
+    invoke.assert_called_once()
+    llm.invoke.assert_not_called()
+    prompt = invoke.call_args.args[0][0].content
+    assert prompt.count("Raised outlook") == 1 and "Cut outlook" in prompt
+    assert "2/2" in prompt and "Reddit posts: 1" in prompt
+    assert "**Confidence:** Low" in result["sentiment_report"]
+
+
+def test_header_only_is_not_news(monkeypatch: pytest.MonkeyPatch) -> None:
+    result, llm = run_analyst(
+        monkeypatch, ("## NVDA News, from 2026-01-08 to 2026-01-15:\n\n", "", "")
+    )
+    assert "**Scope:** unavailable" in result["sentiment_report"]
+    llm.with_structured_output.return_value.invoke.assert_not_called()
+
+
 @pytest.mark.parametrize("structured", [True, False])
 def test_news_only_has_low_confidence_and_no_retail_vote(monkeypatch, structured):
     sources = (
@@ -146,3 +171,40 @@ def test_news_failure_keeps_social_evidence(monkeypatch):
     assert "**Available sources:** StockTwits, Reddit" in result["sentiment_report"]
     assert "news connection failed" in result["sentiment_report"]
     assert ST in result["sentiment_report"] and RD in result["sentiment_report"]
+
+
+def test_full_source_plain_fallback_preserves_exact_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stocktwits = "\n".join(f"[2026-01-15 · @user{i} · Bullish] Buying NVDA" for i in range(5))
+    reddit = "\n".join(f"  [2026-01-15] Margin discussion {i}" for i in range(5))
+
+    result, llm = run_analyst(monkeypatch, (NEWS, stocktwits, reddit), structured=False)
+
+    assert (
+        result["messages"][0].content
+        == result["sentiment_report"]
+        == llm.invoke.return_value.content
+    )
+
+
+def test_unparsed_social_blocks_do_not_claim_measured_full_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, llm = run_analyst(monkeypatch, (NEWS, "Buying NVDA", "Discussion of NVDA margins"))
+
+    prompt = llm.with_structured_output.return_value.invoke.call_args.args[0][0].content
+    report = result["sentiment_report"]
+    assert "coverage scope: full" not in prompt
+    assert "StockTwits messages: unknown" in prompt and "Reddit posts: unknown" in prompt
+    assert "**Scope:** full" not in report
+    assert "**Confidence:** Low" in report and "**Confidence:** High" not in report
+
+
+def test_social_metadata_without_rows_does_not_count_as_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, _ = run_analyst(monkeypatch, (NEWS, ST.split("\n", 1)[0], RD.split("\n", 1)[0]))
+
+    assert "**Scope:** news-only" in result["sentiment_report"]
+    assert "**Retail vote:** unavailable" in result["sentiment_report"]

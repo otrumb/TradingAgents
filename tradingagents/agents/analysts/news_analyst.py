@@ -1,5 +1,7 @@
+from langchain_core.messages import ToolMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
+from tradingagents.agents.analysts.sentiment_coverage import compact_news
 from tradingagents.agents.analysts.turn import take_turn
 from tradingagents.agents.context import get_instrument_context_from_state, get_language_instruction
 from tradingagents.agents.tools import (
@@ -34,6 +36,9 @@ def create_news_analyst(llm):
 
         system_message = (
             f"You are a news researcher tasked with analyzing recent news and trends over the past week. Please write a comprehensive report of the current state of the world that is relevant for trading and macroeconomics. Use the available tools: get_news(start_date, end_date) for news about the {asset_label} under analysis, get_global_news(curr_date, look_back_days, limit) for broader macroeconomic news, get_macro_indicators(indicator, curr_date, look_back_days) to ground macro commentary in actual data from FRED (e.g. 'cpi', 'core_pce', 'unemployment', 'fed_funds_rate', '10y_treasury', 'yield_curve'), and get_prediction_markets(topic, limit) for live market-implied probabilities of forward-looking events (e.g. 'Fed rate cut', 'recession 2026', geopolitical or sector events). Provide specific, actionable insights with supporting evidence to help traders make informed decisions."
+            + " Name available and missing feeds; missing is unknown, not neutral. Count syndicated "
+            "stories and repeated sources once per event, not as independent confirmation. "
+            "Report market expectations qualitatively only; omit numeric probabilities. "
             + " Core PCE input is an index series, not an inflation rate. Compare its percent "
             "change with the annual 2% inflation target only for an explicitly identified "
             "12-month year-on-year (YoY) change. For other periods, retain the actual start "
@@ -81,7 +86,15 @@ def create_news_analyst(llm):
         prompt = prompt.partial(instrument_context=instrument_context)
         prompt = prompt.partial(price_context=price_context)
 
-        result, report = take_turn(prompt, llm, TOOLS, state["messages"])
+        messages = [
+            message.model_copy(update={"content": compact_news(message.content)})
+            if isinstance(message, ToolMessage)
+            and message.name in (get_news.name, get_global_news.name)
+            and isinstance(message.content, str)
+            else message
+            for message in state["messages"]
+        ]
+        result, report = take_turn(prompt, llm, TOOLS, messages)
 
         return {
             "messages": [result],
