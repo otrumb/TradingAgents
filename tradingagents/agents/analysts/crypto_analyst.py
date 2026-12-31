@@ -12,8 +12,9 @@ from tradingagents.agents.context import get_language_instruction
 from tradingagents.agents.state import AgentState
 from tradingagents.crypto_report import render_public_evidence, without_json_dumps
 from tradingagents.dataflows.config import get_config
-from tradingagents.dataflows.crypto_models import CryptoContext, SnapshotRequest
-from tradingagents.dataflows.crypto_spot_models import CryptoAnalystContext, SpotPriceContext
+from tradingagents.dataflows.crypto_live_models import LiveCryptoAnalystContext, LiveCryptoContext
+from tradingagents.dataflows.crypto_models import SnapshotRequest
+from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.symbols import crypto_base
 from tradingagents.report_language import label, resolve_report_language
 
@@ -46,7 +47,7 @@ def collect_crypto_report(ticker: str, trade_date: str, spot_prices: str = "") -
     """Serve today's public context only; never fetch live data for other dates.
 
     Collector contract: crypto_context.collect_crypto_context(SnapshotRequest) returns
-    crypto_models.CryptoContext, whose render() returns canonical JSON.
+    LiveCryptoContext, whose render() returns canonical JSON.
     """
     if date.fromisoformat(trade_date) != datetime.now(UTC).date():
         unavailable = (
@@ -66,7 +67,7 @@ def collect_crypto_report(ticker: str, trade_date: str, spot_prices: str = "") -
 
     request = SnapshotRequest.model_validate({"asset": asset})
     context = collect_crypto_context(request)
-    return CryptoAnalystContext(
+    return LiveCryptoAnalystContext(
         asset=request.asset,
         snapshots=context.snapshots,
         derivatives=context.derivatives,
@@ -95,10 +96,10 @@ def create_crypto_analyst(llm: BaseChatModel) -> Callable[[AgentState], CryptoRe
         ):
             report = context
         else:
-            evidence = CryptoAnalystContext.model_validate_json(context)
+            evidence = LiveCryptoAnalystContext.model_validate_json(context)
             if evidence.derivatives:
                 derivatives_data = evidence.derivatives.model_dump_json()
-            context_data = CryptoContext(
+            context_data = LiveCryptoContext(
                 asset=evidence.asset, snapshots=evidence.snapshots, unknowns=evidence.unknowns
             ).render()
             context = json.dumps(

@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from time import monotonic
 from typing import assert_never
 from urllib.parse import urlencode
 
@@ -21,18 +22,23 @@ from .crypto_exchange import (
     parse_premium,
 )
 from .crypto_http import get_with_rate_limit_retry
+from .crypto_live_models import (
+    BINANCE_PREMIUM_INDEX,
+    PREMIUM_CLOCK_LIMIT,
+    LiveCryptoContext,
+    LiveSourceSnapshot,
+)
 from .crypto_models import (
     Asset,
     ContextContractError,
-    CryptoContext,
     Metric,
     SnapshotRequest,
     Source,
     SourceFailure,
-    SourceSnapshot,
     Venue,
 )
 from .crypto_solana import collect_solana_context
+from .crypto_watch import _clock
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +69,7 @@ def endpoints(asset: Asset, now: datetime) -> tuple[Endpoint, ...]:
         Endpoint(
             "binance",
             "Binance USD-M Futures",
-            f"{binance}/fapi/v1/premiumIndex?symbol={symbol}",
+            f"{BINANCE_PREMIUM_INDEX}?symbol={symbol}",
             symbol,
             "instant / last funding interval",
             timedelta(minutes=2),
@@ -169,7 +175,41 @@ def endpoints(asset: Asset, now: datetime) -> tuple[Endpoint, ...]:
     return tuple(specs)
 
 
-def fetch_snapshot(session: requests.Session, endpoint: Endpoint, timeout: float) -> SourceSnapshot:
+def _verified_premium_clock(
+    session: requests.Session, row: LiveSourceSnapshot, timeout: float
+) -> datetime | None:
+    """Probe once for a bounded host-future price, never retry or infer exchange time."""
+    if not row.is_binance_premium_index:
+        return None
+    candidates = [
+        m.observed_at
+        for m in row.metrics
+        if m.name in {"mark_price", "index_price"}
+        and m.value is not None
+        and m.value > 0
+        and m.observed_at is not None
+        and timedelta(0) < m.observed_at - row.fetched_at <= PREMIUM_CLOCK_LIMIT
+    ]
+    if not candidates:
+        return None
+    limit = PREMIUM_CLOCK_LIMIT.total_seconds()
+    started = monotonic()
+    clock, _ = _clock(session, min(timeout, limit), "premiumIndex")
+    elapsed = datetime.now(UTC) - row.fetched_at
+    if (
+        clock is not None
+        and max(candidates) <= clock
+        and clock - row.fetched_at <= PREMIUM_CLOCK_LIMIT
+        and timedelta(0) <= elapsed <= PREMIUM_CLOCK_LIMIT
+        and monotonic() - started <= limit
+    ):
+        return clock
+    return None
+
+
+def fetch_snapshot(
+    session: requests.Session, endpoint: Endpoint, timeout: float
+) -> LiveSourceSnapshot:
     metrics: tuple[Metric, ...] = ()
     failure = None
     try:
@@ -193,13 +233,8 @@ def fetch_snapshot(session: requests.Session, endpoint: Endpoint, timeout: float
         if any(not m.coverage.startswith(f"{asset}-") for m in metrics):
             metrics = ()
             failure = SourceFailure(kind="parse", detail="Unexpected Deribit currency")
-    unknowns = tuple(
-        f"{m.name} [{m.coverage}]: {m.freshness(fetched_at, endpoint.max_age)}"
-        for m in metrics
-        if m.freshness(fetched_at, endpoint.max_age) != "fresh"
-    )
     observed = tuple(m.observed_at for m in metrics if m.observed_at is not None)
-    return SourceSnapshot(
+    row = LiveSourceSnapshot(
         source=endpoint.source,
         venue=endpoint.venue,
         endpoint=endpoint.url,
@@ -208,12 +243,20 @@ def fetch_snapshot(session: requests.Session, endpoint: Endpoint, timeout: float
         resolution=endpoint.resolution,
         coverage=endpoint.coverage,
         metrics=metrics,
-        unknowns=unknowns,
         failure=failure,
     )
+    clock = _verified_premium_clock(session, row, timeout)
+    if clock is not None:
+        row = row.model_copy(update={"premium_index_server_time": clock})
+    unknowns = tuple(
+        f"{m.name} [{m.coverage}]: {quality}"
+        for m in metrics
+        if (quality := m.freshness(row.freshness_reference(m), endpoint.max_age)) != "fresh"
+    )
+    return row.model_copy(update={"unknowns": unknowns})
 
 
-def collect_crypto_context(request: SnapshotRequest) -> CryptoContext:
+def collect_crypto_context(request: SnapshotRequest) -> LiveCryptoContext:
     """Collect latest ETH/BTC/SOL context. Call `.render()` for deterministic analyst text.
 
     No historical input, credentials, cache, or execution methods. Evidence requests
@@ -227,10 +270,13 @@ def collect_crypto_context(request: SnapshotRequest) -> CryptoContext:
             for endpoint in endpoints(request.asset, datetime.now(UTC))
         )
         if request.asset == "SOL":
-            snapshots += collect_solana_context(session, request.timeout_seconds)
+            snapshots += tuple(
+                LiveSourceSnapshot.model_validate(row)
+                for row in collect_solana_context(session, request.timeout_seconds)
+            )
     if request.asset == "BTC":
         snapshots += (
-            SourceSnapshot(
+            LiveSourceSnapshot(
                 source="growthepie",
                 venue="chain aggregate",
                 endpoint="https://api.growthepie.com/v1/fundamentals.json",
@@ -246,6 +292,8 @@ def collect_crypto_context(request: SnapshotRequest) -> CryptoContext:
                 ),
             ),
         )
-    return CryptoContext(
-        asset=request.asset, snapshots=snapshots, derivatives=collect_derivatives(request)
+    return LiveCryptoContext(
+        asset=request.asset,
+        snapshots=snapshots,
+        derivatives=collect_derivatives(request),
     )
