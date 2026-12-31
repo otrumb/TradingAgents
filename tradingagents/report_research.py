@@ -71,7 +71,9 @@ class ResearchDocument:
     )
 
 
-def current_appendix_documents(parts: Sequence[ArtifactPart]) -> tuple[AppendixDocument, ...]:
+def current_appendix_documents(
+    parts: Sequence[ArtifactPart], folders: frozenset[str] = APPENDIX_FOLDERS
+) -> tuple[AppendixDocument, ...]:
     """Select current generated appendix parts in supplied section/agent order.
 
     ``parts`` is the writer's declared current inventory, such as
@@ -82,7 +84,7 @@ def current_appendix_documents(parts: Sequence[ArtifactPart]) -> tuple[AppendixD
     return tuple(
         AppendixDocument(heading, folder, agent, filename, reference_appendix(text))
         for heading, folder, written in parts
-        if folder in APPENDIX_FOLDERS
+        if folder in folders
         for agent, filename, text in written
     )
 

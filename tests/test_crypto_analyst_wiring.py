@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 
 import pytest
@@ -12,6 +12,7 @@ from tradingagents.agents.analysts import crypto_analyst
 from tradingagents.agents.context import get_instrument_context_from_state
 from tradingagents.crypto_report import project_crypto_prose
 from tradingagents.dataflows import crypto_context, crypto_spot
+from tradingagents.dataflows.crypto_live_models import LiveCryptoContext, LiveSourceSnapshot
 from tradingagents.dataflows.crypto_models import CryptoContext
 from tradingagents.dataflows.crypto_spot_models import CryptoAnalystContext, SpotPriceContext
 from tradingagents.dataflows.symbols import normalize_symbol
@@ -143,7 +144,7 @@ def test_saved_crypto_section_is_written_and_removed_when_absent(tmp_path):
 def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypatch, tmp_path):
     from tests.test_cli_display import _bare_graph, _state
     from tests.test_crypto_market_tools import _spot_context
-    from tradingagents.dataflows.crypto_models import Metric, SourceSnapshot
+    from tradingagents.dataflows.crypto_models import Metric
     from tradingagents.dataflows.crypto_spot_models import IntradayPrice
 
     now = datetime.now(UTC)
@@ -154,10 +155,11 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
             ),
         }
     )
-    full_context = CryptoContext(
+    observed = now + timedelta(milliseconds=461)
+    full_context = LiveCryptoContext(
         asset="BTC",
         snapshots=(
-            SourceSnapshot(
+            LiveSourceSnapshot(
                 source="deribit",
                 venue="Deribit",
                 endpoint="https://example.com/options",
@@ -175,6 +177,26 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
                         coverage=f"BTC-OPTIONS-{index}",
                     )
                     for index in range(2000)
+                ),
+            ),
+            LiveSourceSnapshot(
+                source="binance",
+                venue="Binance USD-M Futures",
+                endpoint="https://fapi.binance.com/fapi/v1/premiumIndex?symbol=BTCUSDT",
+                fetched_at=now,
+                observed_at=observed,
+                premium_index_server_time=observed + timedelta(milliseconds=610),
+                resolution="instant",
+                coverage="BTCUSDT",
+                metrics=(
+                    Metric(
+                        name="mark_price",
+                        value="102",
+                        unit="USDT",
+                        observed_at=observed,
+                        resolution="instant",
+                        coverage="BTCUSDT",
+                    ),
                 ),
             ),
         ),
@@ -210,6 +232,8 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
     assert "snapshots" not in received[0]
     assert collected == ["BTC"]
     assert received[0]["sources"][0]["option_instrument_count"] == 2000
+    (mark,) = received[0]["sources"][1]["metrics"]
+    assert (mark["name"], mark["value"], mark["quality"]) == ("mark_price", "102", "fresh")
     write_report_tree(state | result, "BTC-USD", tmp_path / "reports")
     sidecars = tmp_path / "reports" / "evidence"
     assert (
@@ -217,7 +241,7 @@ def test_current_node_preserves_evidence_in_saved_reports_and_state_log(monkeypa
         == evidence
     )
     assert (
-        CryptoContext.model_validate_json((sidecars / "crypto_context.json").read_text())
+        LiveCryptoContext.model_validate_json((sidecars / "crypto_context.json").read_text())
         == full_context
     )
     public_crypto = (tmp_path / "reports" / "1_analysts" / "crypto.md").read_text()

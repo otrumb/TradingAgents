@@ -14,13 +14,17 @@ from tradingagents.agents.futures_outlook import OutlookGenerationDiagnostic
 from tradingagents.crypto_pattern_report import validate_patterns
 from tradingagents.crypto_report import project_crypto_prose, without_json_dumps
 from tradingagents.dataflows.crypto_derivatives_models import DerivativesHistory
-from tradingagents.dataflows.crypto_models import CryptoContext
+from tradingagents.dataflows.crypto_live_models import LiveCryptoContext
 from tradingagents.dataflows.crypto_pattern_legacy import LegacyPatternEvidence
 from tradingagents.dataflows.crypto_relative_models import RelativePriceContext
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
-from tradingagents.report_appendix import APPENDIX_FOLDERS, reference_appendix
+from tradingagents.report_appendix import (
+    ADVISOR_DETAIL_FOLDERS,
+    APPENDIX_FOLDERS,
+    reference_appendix,
+)
 from tradingagents.report_composition import REVIEW_LABEL, structured_parts
 from tradingagents.report_header import markdown_header
 from tradingagents.report_language import (
@@ -33,6 +37,7 @@ from tradingagents.report_measurements import (
     write_measurement_evidence,
 )
 from tradingagents.report_research import compose_research, current_appendix_documents
+from tradingagents.spot_advisor_status import SpotAdvisorDiagnosticEvidence
 from tradingagents.spot_plan import render_spot_plan
 
 
@@ -193,6 +198,17 @@ def write_report_tree(
         _section_parts(final_state) if final_state.get("asset_type") == "crypto" else []
     )
     save_path.mkdir(parents=True, exist_ok=True)
+    spot_diagnostic_path = save_path / "evidence" / "spot_advisor_diagnostic.json"
+    spot_diagnostic = SpotAdvisorDiagnosticEvidence.from_state_code(
+        final_state.get("spot_advisor_diagnostic")
+        if final_state.get("asset_type") == "crypto"
+        else None
+    )
+    if spot_diagnostic is None:
+        spot_diagnostic_path.unlink(missing_ok=True)
+    else:
+        spot_diagnostic_path.parent.mkdir(exist_ok=True)
+        spot_diagnostic_path.write_text(spot_diagnostic.model_dump_json(indent=2), encoding="utf-8")
     write_measurement_evidence(save_path, report_context)
     if final_state.get("asset_type") != "crypto":
         (save_path / "9_measurements" / "measurements.md").unlink(missing_ok=True)
@@ -211,7 +227,7 @@ def write_report_tree(
         )
     for key, filename, model in (
         ("crypto_market_data", "crypto_spot.json", SpotPriceContext),
-        ("crypto_context_data", "crypto_context.json", CryptoContext),
+        ("crypto_context_data", "crypto_context.json", LiveCryptoContext),
         ("crypto_derivatives_data", "crypto_derivatives.json", DerivativesHistory),
         ("crypto_futures_watch_evidence", "crypto_futures_watch.json", WatchSnapshot),
         ("crypto_futures_watch_data", "crypto_futures_watch_decision.json", WatchDecision),
@@ -245,8 +261,11 @@ def write_report_tree(
             evidence_path.unlink(missing_ok=True)
     sections = []
     consolidated_parts = []
+    appendix_folders = APPENDIX_FOLDERS
+    if any(folder == "0_details" for _, folder, _ in parts):
+        appendix_folders |= ADVISOR_DETAIL_FOLDERS
     for heading, folder, written in artifacts:
-        appendix = final_state.get("asset_type") == "crypto" and folder in APPENDIX_FOLDERS
+        appendix = final_state.get("asset_type") == "crypto" and folder in appendix_folders
         (save_path / folder).mkdir(exist_ok=True)
         for _agent, filename, text in written:
             (save_path / folder / filename).write_text(
@@ -279,7 +298,7 @@ def write_report_tree(
         (save_path / "complete_report.html").unlink(missing_ok=True)
 
     research = (
-        compose_research(current_appendix_documents(artifacts))
+        compose_research(current_appendix_documents(artifacts, appendix_folders))
         if final_state.get("asset_type") == "crypto"
         else None
     )
@@ -309,6 +328,8 @@ def write_report_tree(
                 (save_path / folder / filename).unlink(missing_ok=True)
     if not any(folder == "0_summary" for _heading, folder, _written in parts):
         (save_path / "0_summary" / "decision.md").unlink(missing_ok=True)
+    if ("0_details", "decision.md") not in current_files:
+        (save_path / "0_details" / "decision.md").unlink(missing_ok=True)
     if not any(folder == "6_patterns" for _heading, folder, _written in parts):
         (save_path / "6_patterns" / "patterns.md").unlink(missing_ok=True)
     if not any(folder == "7_spot" for _heading, folder, _written in parts):
