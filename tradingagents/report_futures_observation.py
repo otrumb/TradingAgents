@@ -40,9 +40,9 @@ def _closed_contiguous(bars: tuple[WatchCandle, ...], cutoff: datetime) -> bool:
     )
 
 
-def _nearest_neckline(
+def _neckline_references(
     snapshot: WatchSnapshot, language: ReportLanguage, evidence: CryptoPatternEvidence | None
-) -> FixedReference | None:
+) -> tuple[FixedReference, ...]:
     cutoff = snapshot.cutoff
     observed = snapshot.observable_at
     hour = snapshot.series[2]
@@ -53,12 +53,12 @@ def _nearest_neckline(
         or not hour.candles
         or hour.candles[-1].close_time >= cutoff
     ):
-        return None
+        return ()
     if evidence is not None and (
         evidence.asset != snapshot.asset
         or evidence.analysis_date != (snapshot.as_of.date() if snapshot.as_of else None)
     ):
-        return None
+        return ()
 
     levels: dict[tuple[ChartId, Decimal], list[ChartPatternEvent]] = {}
     for series in snapshot.series[1:]:
@@ -120,23 +120,22 @@ def _nearest_neckline(
                 levels.setdefault((kind, latest.neckline), []).append(latest)
 
     # Stable ties: 4h before 1h, bottom before top within a timeframe.
-    close = hour.candles[-1].close
-    winner = min(levels, key=lambda item: Decimal(price_distance(close, item[1])), default=None)
-    if winner is None:
-        return None
-    kind, level = winner
-    events = levels[winner]
-    timeframe = "/".join(sorted(event.timeframe for event in events))
-    en, vi = _NECKLINE_NAMES[kind]
-    return FixedReference(
-        level,
-        label(
-            language,
-            f"confirmed {timeframe} {en} neckline",
-            f"đường cổ {vi} {timeframe} đã xác nhận",
-        ),
-        max(event.signal_at for event in events) + timedelta(milliseconds=1),
-    )
+    references = []
+    for (kind, level), events in levels.items():
+        timeframe = "/".join(sorted(event.timeframe for event in events))
+        en, vi = _NECKLINE_NAMES[kind]
+        references.append(
+            FixedReference(
+                level,
+                label(
+                    language,
+                    f"confirmed {timeframe} {en} neckline",
+                    f"đường cổ {vi} {timeframe} đã xác nhận",
+                ),
+                max(event.signal_at for event in events) + timedelta(milliseconds=1),
+            )
+        )
+    return tuple(references)
 
 
 _NECKLINE_NAMES: dict[ChartId, tuple[str, str]] = {
@@ -147,7 +146,11 @@ _NECKLINE_NAMES: dict[ChartId, tuple[str, str]] = {
 
 def nearest_neckline(snapshot: WatchSnapshot, language: ReportLanguage) -> FixedReference | None:
     """Select a same-run confirmed neckline without Spot or stored pattern evidence."""
-    return _nearest_neckline(snapshot, language, None)
+    references = _neckline_references(snapshot, language, None)
+    if not references:
+        return None
+    close = snapshot.series[2].candles[-1].close
+    return min(references, key=lambda item: Decimal(price_distance(close, item.level)))
 
 
 def render_4h_progress(watch: WatchDecision, language: ReportLanguage) -> list[str]:
@@ -233,12 +236,79 @@ def _evaluated_levels(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _ReactionInputs:
+    anchor: Decimal
+    projected: tuple[Decimal, Decimal]
+    fixed: tuple[FixedReference, ...]
+
+
+def _bracketed_reactions(inputs: _ReactionInputs, language: ReportLanguage) -> list[str]:
+    lower, upper = inputs.projected
+    anchor = inputs.anchor
+    levels = (
+        (lower, label(language, "rolling downside gate", "ngưỡng dưới cuốn chiếu")),
+        (upper, label(language, "rolling upside gate", "ngưỡng trên cuốn chiếu")),
+        *((reference.level, reference.title) for reference in inputs.fixed),
+    )
+    lines = []
+    for long in (True, False):
+        side = "Long" if long else "Short"
+        nearest = (max if long else min)(
+            (row for row in levels if (row[0] <= anchor if long else row[0] >= anchor)),
+            key=lambda row: row[0],
+            default=None,
+        )
+        if nearest is None:
+            missing = label(
+                language,
+                "No authenticated reaction level on this side of the anchor.",
+                "Không có mốc phản ứng đã kiểm chứng ở phía này của giá tham chiếu.",
+            )
+            lines.append(f"  - {side}: {missing}")
+            continue
+        level, title = nearest
+        confirm, invalidate = (">", "≤") if long else ("<", "≥")
+        crossed_gate = level == upper < anchor if long else level == lower > anchor
+        if crossed_gate:
+            reaction = label(
+                language,
+                f"require a finalized 1h close {confirm} {level:f}, then a 1h retest of the gate "
+                f"with a close {confirm} {level:f}",
+                f"cần nến 1h đóng {confirm} {level:f}, sau đó nến 1h thử lại ngưỡng "
+                f"và đóng {confirm} {level:f}",
+            )
+        else:
+            reaction_name = (
+                label(language, "bounce", "bật lên")
+                if long
+                else label(language, "rejection", "từ chối")
+            )
+            reaction = label(
+                language,
+                f"watch for a {reaction_name} only if 1h tests the level and closes {confirm} {level:f}",
+                f"chỉ theo dõi phản ứng {reaction_name} nếu nến 1h thử mốc và đóng {confirm} {level:f}",
+            )
+        invalidation = label(
+            language,
+            f"invalidated by a later 1h close {invalidate} {level:f}",
+            f"mất hiệu lực nếu nến 1h sau đó đóng {invalidate} {level:f}",
+        )
+        relation = _signed_side(anchor, level, language, trim=True)
+        anchor_label = label(language, "anchor", "giá tham chiếu")
+        lines.append(
+            f"  - {side}: {title} {level:f} ({anchor_label} {relation}); {reaction}; {invalidation}."
+        )
+    return lines
+
+
 def _threshold_lines(
-    bars: tuple[WatchCandle, ...], evidence: ObservationEvidence, language: ReportLanguage
+    bars: tuple[WatchCandle, ...],
+    evidence: ObservationEvidence,
+    language: ReportLanguage,
+    projected: tuple[Decimal, Decimal],
 ) -> list[str]:
     evaluated = _evaluated_levels(evidence.watch, bars)
-    window = bars[-20:]
-    projected = min(bar.low for bar in window), max(bar.high for bar in window)
     evaluated_title = (
         label(
             language,
@@ -265,9 +335,9 @@ def _threshold_lines(
         lines.append(f"  - {title}: Long {long}; Short {short}.")
 
     mark = evidence.mark
+    close = bars[-1].close
     if mark is None or mark.value is None or mark.observed_at is None:
         return lines
-    close = bars[-1].close
     opposite: dict[Decimal, list[str]] = {}
     for levels, name in (
         (
@@ -339,7 +409,11 @@ def _nearby_4h_reference(
 
 
 def render_observation_group(
-    snapshot: WatchSnapshot, evidence: ObservationEvidence, language: ReportLanguage
+    snapshot: WatchSnapshot,
+    evidence: ObservationEvidence,
+    language: ReportLanguage,
+    *,
+    advisor: bool = False,
 ) -> str:
     hour = snapshot.series[2]
     candles = hour.candles
@@ -358,6 +432,8 @@ def render_observation_group(
     ):
         return ""
     latest = candles[-1]
+    window = candles[-20:]
+    projected = min(bar.low for bar in window), max(bar.high for bar in window)
     prior = evidence.prior
     unavailable = label(language, "unavailable", "chưa có dữ liệu")
     frozen = unavailable
@@ -382,12 +458,65 @@ def render_observation_group(
             f"support {support:f}; resistance {resistance:f} (close {_signed_side(latest.close, resistance, language)})",
             f"hỗ trợ {support:f}; kháng cự {resistance:f} (giá đóng {_signed_side(latest.close, resistance, language)})",
         )
-    neckline = (
-        _nearest_neckline(snapshot, language, evidence.patterns)
+    necklines = (
+        _neckline_references(snapshot, language, evidence.patterns)
         if isinstance(evidence.patterns, CryptoPatternEvidence)
-        else None
+        else ()
+    )
+    neckline = min(
+        necklines, key=lambda item: Decimal(price_distance(latest.close, item.level)), default=None
     )
     close_label = label(language, "Finalized 1h close", "Giá đóng nến 1h đã chốt")
+    mark = evidence.mark
+    mark_text = ""
+    mark_price = None
+    if mark is not None and mark.value is not None and mark.observed_at is not None:
+        mark_price = mark_display_price(mark.value)
+        stamp = mark.observed_at.astimezone(UTC).isoformat()
+        mark_label = label(language, "Later mark", "Mark sau nến đóng")
+        mark_text = f"; {mark_label} {mark_price:f} (premiumIndex; {stamp})"
+    if advisor:
+        if candidates:
+            nearby = min(candidates, key=lambda item: abs(latest.close - item.level))
+            if latest.close <= candidates[0].level:
+                nearby = candidates[0]
+            elif latest.close >= candidates[1].level:
+                nearby = candidates[1]
+            side = _signed_side(latest.close, nearby.level, language)
+            title = label(language, "Prior frozen reference", "Mốc cố định lần trước")
+            close = label(language, "close", "giá đóng")
+            reference = f"  - {title}: {nearby.title} {nearby.level:f} USDT; {close} {side}."
+        elif neckline is not None:
+            side = _signed_side(latest.close, neckline.level, language)
+            title = label(language, "Nearby confirmed structure", "Cấu trúc đã xác nhận gần nhất")
+            reference = f"  - {title}: {neckline.title} {neckline.level:f} USDT; {label(language, 'close', 'giá đóng')} {side}."
+        else:
+            reference = _nearby_4h_reference(snapshot, evidence.watch, language)
+        heading = label(
+            language,
+            "Nearby Futures reactions (conditional; reference only, not orders)",
+            "Phản ứng Futures quanh giá tham chiếu (có điều kiện; không phải lệnh)",
+        )
+        note = (
+            label(language, "mark is not candle confirmation", "mark không xác nhận bằng nến đóng")
+            if mark_text
+            else label(language, "close is the anchor", "dùng giá đóng làm mốc so sánh")
+        )
+        observation = f"  - {close_label} {latest.close:f}{mark_text} ({note})."
+        anchor = mark_price if mark_price is not None else latest.close
+        fixed = (*candidates, *necklines)
+        return "\n".join(
+            filter(
+                None,
+                (
+                    f"- **{heading}:**",
+                    observation,
+                    *_bracketed_reactions(_ReactionInputs(anchor, projected, fixed), language),
+                    reference,
+                    *_threshold_lines(candles, evidence, language, projected),
+                ),
+            )
+        )
     nearest = neckline or min(
         candidates, key=lambda item: Decimal(price_distance(latest.close, item.level)), default=None
     )
@@ -404,14 +533,9 @@ def render_observation_group(
         reactions = render_recent_reactions(
             nearest, candles, language, cutoff=cutoff, compact="summary"
         )
-    mark = evidence.mark
-    if mark is not None and mark.value is not None and mark.observed_at is not None:
-        price = mark_display_price(mark.value)
-        stamp = mark.observed_at.astimezone(UTC).isoformat()
-        mark_label = label(language, "Later mark", "Mark sau nến đóng")
-        observation += f"; {mark_label} {price:f} (premiumIndex; {stamp})"
-        if nearest is not None:
-            observation += f" {_signed_side(price, nearest.level, language)}"
+    observation += mark_text
+    if mark_price is not None and nearest is not None:
+        observation += f" {_signed_side(mark_price, nearest.level, language)}"
     return "\n".join(
         line
         for line in (
@@ -427,7 +551,7 @@ def render_observation_group(
             "  - "
             + label(language, "Previous frozen 1h reference", "Mốc 1h cố định từ báo cáo trước")
             + f": {frozen}.",
-            *_threshold_lines(candles, evidence, language),
+            *_threshold_lines(candles, evidence, language, projected),
             "  - "
             + label(
                 language,
