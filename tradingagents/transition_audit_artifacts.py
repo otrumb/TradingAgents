@@ -11,7 +11,7 @@ from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.dataflows.futures_outlook_models import (
     FuturesReferenceOutlook,
-    OutlookInput,
+    prepare_outlook_input,
     validate_outlook,
 )
 from tradingagents.dataflows.symbols import crypto_base
@@ -102,17 +102,7 @@ def _read_outlook(
             return "outlook_watch_mismatch"
         if outlook.status == "unavailable":
             return "outlook_unavailable"
-        validate_outlook(
-            outlook,
-            OutlookInput(
-                asset=decision.asset,
-                symbol=decision.symbol,
-                as_of=watch.cutoff,
-                watch_action=decision.action,
-                conditions=decision.conditions,
-                missing_evidence=decision.reasons,
-            ),
-        )
+        validate_outlook(outlook, prepare_outlook_input(watch.snapshot, decision))
     except FileNotFoundError:
         return "missing_outlook"
     except (OSError, RuntimeError, ValueError):

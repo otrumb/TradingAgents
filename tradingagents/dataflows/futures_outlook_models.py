@@ -1,13 +1,25 @@
 """Reference-only Futures outlook contracts and pure evidence validation."""
 
+from collections.abc import Mapping
 from typing import Annotated, Literal, Self, assert_never
 
-from pydantic import AwareDatetime, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    ConfigDict,
+    Field,
+    JsonValue,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+from pydantic.json_schema import JsonSchemaValue
 
 from .crypto_models import Asset, ContextContractError, FrozenModel
 from .crypto_spot_models import SpotSymbol
 from .crypto_watch_evaluator import evaluate_watch
 from .crypto_watch_models import WatchCondition, WatchDecision, WatchSnapshot
+from .futures_advisor_evidence import AdvisorEvidence, advisor_evidence
+from .futures_narrative import has_unsafe_futures_language, has_unsupported_futures_number
 
 Leaning = Literal["long_leaning", "short_leaning", "balanced", "unavailable"]
 WatchAction = Literal["consider_long", "consider_short", "wait"]
@@ -53,8 +65,46 @@ class OutlookProvenance(FrozenModel):
     generation: Literal["structured_llm", "unavailable"]
 
 
+HorizonText = Annotated[str, Field(min_length=1, max_length=240, pattern=r"\S")]
+
+
+class OutlookHorizons(FrozenModel):
+    near_1_4h: HorizonText | None
+    session_4_24h: HorizonText | None
+    swing_1_7d: HorizonText | None
+
+
+class OutlookOpportunity(FrozenModel):
+    """Quality and review priority, not a recommendation to take a position."""
+
+    quality: Literal["favorable", "conditional", "unfavorable", "uncertain"]
+    priority: Literal["long", "short", "neither"]
+    rationale: Annotated[str, Field(min_length=1, max_length=320, pattern=r"\S")]
+
+    @model_validator(mode="after")
+    def qualitative_advice(self) -> Self:
+        if (
+            (self.quality in {"unfavorable", "uncertain"} and self.priority != "neither")
+            or (self.quality == "favorable" and self.priority == "neither")
+            or has_unsafe_futures_language(self.rationale)
+            or has_unsupported_futures_number(self.rationale)
+            or any(c in "{}[]`<>*\\%‰‱$€£¥" for c in self.rationale)
+        ):
+            raise ContextContractError(field="outlook opportunity")
+        return self
+
+
+def _outlook_wire_schema(schema: JsonSchemaValue) -> None:
+    """Require nullable keys on the wire while permitting omission on legacy reads."""
+    for key in ("horizons", "opportunity"):
+        schema["required"].append(key)
+        schema["properties"][key].pop("default", None)
+
+
 class FuturesReferenceOutlook(FrozenModel):
     """Closed, frozen schema; undeclared execution and probability fields fail."""
+
+    model_config = ConfigDict(json_schema_extra=_outlook_wire_schema)
 
     asset: Asset
     symbol: SpotSymbol
@@ -71,6 +121,20 @@ class FuturesReferenceOutlook(FrozenModel):
     review_point: ReviewPoint
     provenance: OutlookProvenance
     unavailable_reason: UnavailableReason | None
+    horizons: OutlookHorizons | None = None
+    opportunity: OutlookOpportunity | None = None
+
+    @field_validator("opportunity", mode="before")
+    @classmethod
+    def _optional_opportunity(
+        cls, value: OutlookOpportunity | JsonValue
+    ) -> OutlookOpportunity | None:
+        if value is None:
+            return None
+        try:
+            return OutlookOpportunity.model_validate(value)
+        except ValidationError:
+            return None
 
     @model_validator(mode="after")
     def consistent_status(self) -> Self:
@@ -116,7 +180,9 @@ class FuturesReferenceOutlook(FrozenModel):
                     raise ContextContractError(field="outlook counter scenario")
             case "unavailable":
                 if (
-                    self.leaning != "unavailable"
+                    self.horizons is not None
+                    or self.opportunity is not None
+                    or self.leaning != "unavailable"
                     or self.primary_scenario is not None
                     or self.counter_scenario is not None
                     or self.strengthening
@@ -140,9 +206,12 @@ class OutlookInput(FrozenModel):
     watch_action: WatchAction
     conditions: tuple[WatchCondition, ...]
     missing_evidence: tuple[str, ...]
+    context: AdvisorEvidence
 
 
-def prepare_outlook_input(snapshot: WatchSnapshot, decision: WatchDecision) -> OutlookInput:
+def prepare_outlook_input(
+    snapshot: WatchSnapshot, decision: WatchDecision, channels: Mapping[str, str] | None = None
+) -> OutlookInput:
     """Reject mismatched identity, time, action or evidence before any invocation."""
     if decision != evaluate_watch(snapshot):
         raise ContextContractError(field="outlook snapshot/decision mismatch")
@@ -153,6 +222,7 @@ def prepare_outlook_input(snapshot: WatchSnapshot, decision: WatchDecision) -> O
         watch_action=decision.action,
         conditions=decision.conditions,
         missing_evidence=decision.reasons,
+        context=advisor_evidence(snapshot, decision, channels or {}),
     )
 
 
@@ -173,6 +243,18 @@ def validate_outlook(outlook: FuturesReferenceOutlook, evidence: OutlookInput) -
         raise ContextContractError(field="outlook condition citation")
     if outlook.missing_evidence != evidence.missing_evidence:
         raise ContextContractError(field="outlook missing evidence")
+    if outlook.horizons is not None:
+        intervals = {bar.interval for bar in evidence.context.closed_perpetual_bars}
+        horizons = outlook.horizons
+        if any(
+            text is not None and interval not in intervals
+            for interval, text in (
+                ("1h", horizons.near_1_4h),
+                ("4h", horizons.session_4_24h),
+                ("1d", horizons.swing_1_7d),
+            )
+        ):
+            raise ContextContractError(field="outlook unsupported horizon")
 
 
 def unavailable_outlook(

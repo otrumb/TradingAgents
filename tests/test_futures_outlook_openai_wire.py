@@ -25,9 +25,19 @@ MODEL: Final = "opencode-9r"
 BASE_URL: Final = "https://outlook.invalid/v1"
 
 
-@pytest.mark.parametrize("case", ["stop-without-tools", "tool-call", "json-object", "json-schema"])
+@pytest.mark.parametrize(
+    ("case", "malformed_opportunity"),
+    [
+        ("stop-without-tools", False),
+        ("tool-call", False),
+        ("tool-call", True),
+        ("json-object", False),
+        ("json-schema", False),
+    ],
+)
 def test_outlook_chat_completions_wire_and_sidecar(
     case: Literal["stop-without-tools", "tool-call", "json-object", "json-schema"],
+    malformed_opportunity: bool,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -51,6 +61,14 @@ def test_outlook_chat_completions_wire_and_sidecar(
         "crypto_futures_watch_evidence": source.model_dump_json(),
     }
     arguments = payload(source)
+    opportunity: dict[str, JsonValue] = {
+        "quality": "conditional",
+        "priority": "neither",
+        "rationale": "Dư địa tăng còn nhưng giá sát đỉnh vùng; lực hồi chưa có xác nhận.",
+    }
+    if malformed_opportunity:
+        opportunity["entry"] = "123"
+    arguments["opportunity"] = opportunity
     message: dict[str, JsonValue] = {
         "role": "assistant",
         "content": json.dumps(arguments) if json_format is not None else "unstructured reply",
@@ -147,7 +165,10 @@ def test_outlook_chat_completions_wire_and_sidecar(
     outlook = json.loads(update["crypto_futures_outlook_data"])
     if structured_reply:
         assert diagnostic == {"outcome": "no_details", "failures": []}
-        assert outlook == arguments
+        assert outlook == {
+            **arguments,
+            "opportunity": None if malformed_opportunity else opportunity,
+        }
     else:
         assert diagnostic == {
             "outcome": "failed",
