@@ -21,7 +21,12 @@ from tradingagents.dataflows.crypto_watch_models import (
     WatchDecision,
     WatchSnapshot,
 )
-from tradingagents.report_futures_mark import mark_display_price, price_distance, price_side
+from tradingagents.report_futures_mark import (
+    compact_price,
+    mark_display_price,
+    price_distance,
+    price_side,
+)
 from tradingagents.report_futures_reactions import FixedReference, render_recent_reactions
 from tradingagents.report_language import ReportLanguage, label
 from tradingagents.report_prior_levels import PriorLevelObservation
@@ -210,11 +215,18 @@ class ObservationEvidence:
 
 
 def _signed_side(
-    price: Decimal, level: Decimal, language: ReportLanguage, *, trim: bool = False
+    price: Decimal,
+    level: Decimal,
+    language: ReportLanguage,
+    *,
+    trim: bool = False,
+    compact: bool = False,
 ) -> str:
     sign = "+" if price > level else "−" if price < level else ""
     distance = price_distance(price, level)
-    if trim and "." in distance:
+    if compact:
+        distance = compact_price(Decimal(distance), language)
+    elif trim and "." in distance:
         distance = distance.rstrip("0").rstrip(".")
     return f"{price_side(price, level, language)} ({sign}{distance} USDT)"
 
@@ -268,15 +280,16 @@ def _bracketed_reactions(inputs: _ReactionInputs, language: ReportLanguage) -> l
             lines.append(f"  - {side}: {missing}")
             continue
         level, title = nearest
+        display = compact_price(level, language)
         confirm, invalidate = (">", "≤") if long else ("<", "≥")
         crossed_gate = level == upper < anchor if long else level == lower > anchor
         if crossed_gate:
             reaction = label(
                 language,
-                f"require a finalized 1h close {confirm} {level:f}, then a 1h retest of the gate "
-                f"with a close {confirm} {level:f}",
-                f"cần nến 1h đóng {confirm} {level:f}, sau đó nến 1h thử lại ngưỡng "
-                f"và đóng {confirm} {level:f}",
+                f"require a finalized 1h close {confirm} {display}, then a 1h retest of the gate "
+                f"with a close {confirm} {display}",
+                f"cần nến 1h đóng {confirm} {display}, sau đó nến 1h thử lại ngưỡng "
+                f"và đóng {confirm} {display}",
             )
         else:
             reaction_name = (
@@ -286,18 +299,18 @@ def _bracketed_reactions(inputs: _ReactionInputs, language: ReportLanguage) -> l
             )
             reaction = label(
                 language,
-                f"watch for a {reaction_name} only if 1h tests the level and closes {confirm} {level:f}",
-                f"chỉ theo dõi phản ứng {reaction_name} nếu nến 1h thử mốc và đóng {confirm} {level:f}",
+                f"watch for a {reaction_name} only if 1h tests the level and closes {confirm} {display}",
+                f"chỉ theo dõi phản ứng {reaction_name} nếu nến 1h thử mốc và đóng {confirm} {display}",
             )
         invalidation = label(
             language,
-            f"invalidated by a later 1h close {invalidate} {level:f}",
-            f"mất hiệu lực nếu nến 1h sau đó đóng {invalidate} {level:f}",
+            f"invalidated by a later 1h close {invalidate} {display}",
+            f"mất hiệu lực nếu nến 1h sau đó đóng {invalidate} {display}",
         )
-        relation = _signed_side(anchor, level, language, trim=True)
+        relation = _signed_side(anchor, level, language, compact=True)
         anchor_label = label(language, "anchor", "giá tham chiếu")
         lines.append(
-            f"  - {side}: {title} {level:f} ({anchor_label} {relation}); {reaction}; {invalidation}."
+            f"  - {side}: {title} {display} ({anchor_label} {relation}); {reaction}; {invalidation}."
         )
     return lines
 
@@ -307,7 +320,12 @@ def _threshold_lines(
     evidence: ObservationEvidence,
     language: ReportLanguage,
     projected: tuple[Decimal, Decimal],
+    *,
+    compact: bool = False,
 ) -> list[str]:
+    def display(value: Decimal) -> str:
+        return compact_price(value, language) if compact else f"{value:f}"
+
     evaluated = _evaluated_levels(evidence.watch, bars)
     evaluated_title = (
         label(
@@ -330,8 +348,8 @@ def _threshold_lines(
     unavailable = label(language, "unavailable", "chưa có dữ liệu")
     lines = []
     for title, (lower, upper) in ((evaluated_title, evaluated), (projected_title, projected)):
-        long = f"> {upper:f}" if upper is not None else unavailable
-        short = f"< {lower:f}" if lower is not None else unavailable
+        long = f"> {display(upper)}" if upper is not None else unavailable
+        short = f"< {display(lower)}" if lower is not None else unavailable
         lines.append(f"  - {title}: Long {long}; Short {short}.")
 
     mark = evidence.mark
@@ -354,9 +372,9 @@ def _threshold_lines(
     if opposite:
         title = label(language, "Mark and close on opposite sides", "Mark và giá đóng ở hai phía")
         comparisons = "; ".join(
-            f"{' / '.join(names)} {level:f} "
-            f"({label(language, 'close', 'giá đóng')} {_signed_side(close, level, language, trim=True)}; "
-            f"mark {_signed_side(mark.value, level, language, trim=True)})"
+            f"{' / '.join(names)} {display(level)} "
+            f"({label(language, 'close', 'giá đóng')} {_signed_side(close, level, language, trim=True, compact=compact)}; "
+            f"mark {_signed_side(mark.value, level, language, trim=True, compact=compact)})"
             for level, names in opposite.items()
         )
         lines.append(f"  - **{title}:** {comparisons}.")
@@ -364,7 +382,11 @@ def _threshold_lines(
 
 
 def _nearby_4h_reference(
-    snapshot: WatchSnapshot, watch: WatchDecision, language: ReportLanguage
+    snapshot: WatchSnapshot,
+    watch: WatchDecision,
+    language: ReportLanguage,
+    *,
+    compact: bool = False,
 ) -> str:
     bars = snapshot.series[1].candles
     cutoff = snapshot.cutoff
@@ -403,8 +425,10 @@ def _nearby_4h_reference(
         "observation only; not a frozen level, rolling threshold, or stop",
         "chỉ quan sát; không phải mốc cố định, ngưỡng cuốn chiếu hay dừng lỗ",
     )
-    price = f"{level:.2f}" if title[0] == "EMA20" else f"{level:f}"
-    approximation = "≈" if Decimal(price) != level else ""
+    rounded = f"{level:.2f}" if compact or title[0] == "EMA20" else f"{level:f}"
+    price = compact_price(level, language) if compact else rounded
+    displayed = Decimal(rounded)
+    approximation = "≈" if displayed != level and (not compact or displayed != 0) else ""
     return f"  - {heading}: {label(language, *title)} {approximation}{price} ({note})."
 
 
@@ -474,7 +498,8 @@ def render_observation_group(
         mark_price = mark_display_price(mark.value)
         stamp = mark.observed_at.astimezone(UTC).isoformat()
         mark_label = label(language, "Later mark", "Mark sau nến đóng")
-        mark_text = f"; {mark_label} {mark_price:f} (premiumIndex; {stamp})"
+        display = compact_price(mark_price, language) if advisor else f"{mark_price:f}"
+        mark_text = f"; {mark_label} {display} (premiumIndex; {stamp})"
     if advisor:
         if candidates:
             nearby = min(candidates, key=lambda item: abs(latest.close - item.level))
@@ -482,16 +507,16 @@ def render_observation_group(
                 nearby = candidates[0]
             elif latest.close >= candidates[1].level:
                 nearby = candidates[1]
-            side = _signed_side(latest.close, nearby.level, language)
+            side = _signed_side(latest.close, nearby.level, language, compact=True)
             title = label(language, "Prior frozen reference", "Mốc cố định lần trước")
             close = label(language, "close", "giá đóng")
-            reference = f"  - {title}: {nearby.title} {nearby.level:f} USDT; {close} {side}."
+            reference = f"  - {title}: {nearby.title} {compact_price(nearby.level, language)} USDT; {close} {side}."
         elif neckline is not None:
-            side = _signed_side(latest.close, neckline.level, language)
+            side = _signed_side(latest.close, neckline.level, language, compact=True)
             title = label(language, "Nearby confirmed structure", "Cấu trúc đã xác nhận gần nhất")
-            reference = f"  - {title}: {neckline.title} {neckline.level:f} USDT; {label(language, 'close', 'giá đóng')} {side}."
+            reference = f"  - {title}: {neckline.title} {compact_price(neckline.level, language)} USDT; {label(language, 'close', 'giá đóng')} {side}."
         else:
-            reference = _nearby_4h_reference(snapshot, evidence.watch, language)
+            reference = _nearby_4h_reference(snapshot, evidence.watch, language, compact=True)
         heading = label(
             language,
             "Nearby Futures reactions (conditional; reference only, not orders)",
@@ -502,7 +527,9 @@ def render_observation_group(
             if mark_text
             else label(language, "close is the anchor", "dùng giá đóng làm mốc so sánh")
         )
-        observation = f"  - {close_label} {latest.close:f}{mark_text} ({note})."
+        observation = (
+            f"  - {close_label} {compact_price(latest.close, language)}{mark_text} ({note})."
+        )
         anchor = mark_price if mark_price is not None else latest.close
         fixed = (*candidates, *necklines)
         return "\n".join(
@@ -513,7 +540,7 @@ def render_observation_group(
                     observation,
                     *_bracketed_reactions(_ReactionInputs(anchor, projected, fixed), language),
                     reference,
-                    *_threshold_lines(candles, evidence, language, projected),
+                    *_threshold_lines(candles, evidence, language, projected, compact=True),
                 ),
             )
         )

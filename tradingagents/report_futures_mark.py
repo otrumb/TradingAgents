@@ -39,6 +39,14 @@ def mark_display_price(value: Decimal) -> Decimal:
     return Decimal(f"{whole}.{fraction.rstrip('0').ljust(2, '0')}")
 
 
+def compact_price(value: Decimal, language: ReportLanguage) -> str:
+    """Localize a display value without rounding a nonzero amount to zero."""
+    text = f"{value:,.2f}"
+    if value and text in {"0.00", "-0.00"}:
+        text = f"{mark_display_price(value):f}"
+    return label(language, text, text.translate(str.maketrans(",.", ".,")))
+
+
 def render_mark_comparison(
     mark: Metric | None,
     boundaries: tuple[Decimal, Decimal],

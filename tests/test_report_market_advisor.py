@@ -408,5 +408,5 @@ def test_advisor_reports_verified_close_above_prior_frozen_resistance(tmp_path: 
     saved = write_report_tree(state, "BTC-USD", tmp_path, report_context=context)
 
     text = saved.read_text(encoding="utf-8")
-    assert "frozen prior resistance 201 USDT; close above (+2 USDT)" in text
+    assert "frozen prior resistance 201.00 USDT; close above (+2.00 USDT)" in text
     assert "Nearby 4h reference" not in text
