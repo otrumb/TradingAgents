@@ -15,6 +15,7 @@ from tradingagents.dataflows.config import get_config
 from tradingagents.dataflows.crypto_live_models import LiveCryptoAnalystContext, LiveCryptoContext
 from tradingagents.dataflows.crypto_models import SnapshotRequest
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
+from tradingagents.dataflows.futures_advisor_evidence import binance_advisor_context
 from tradingagents.dataflows.symbols import crypto_base
 from tradingagents.report_language import label, resolve_report_language
 
@@ -40,6 +41,7 @@ class CryptoReport(TypedDict):
     messages: list[AIMessage]
     crypto_report: str
     crypto_context_data: str
+    crypto_futures_advisor_context: str
     crypto_derivatives_data: str
 
 
@@ -90,6 +92,7 @@ def create_crypto_analyst(llm: BaseChatModel) -> Callable[[AgentState], CryptoRe
         trade_date = state["trade_date"]
         context = collect_crypto_report(ticker, trade_date, state.get("crypto_market_data", ""))
         context_data = ""
+        advisor_context = ""
         derivatives_data = ""
         if date.fromisoformat(trade_date) != datetime.now(UTC).date() or not context.startswith(
             "{"
@@ -97,6 +100,7 @@ def create_crypto_analyst(llm: BaseChatModel) -> Callable[[AgentState], CryptoRe
             report = context
         else:
             evidence = LiveCryptoAnalystContext.model_validate_json(context)
+            advisor_context = binance_advisor_context(evidence).model_dump_json()
             if evidence.derivatives:
                 derivatives_data = evidence.derivatives.model_dump_json()
             context_data = LiveCryptoContext(
@@ -161,6 +165,7 @@ def create_crypto_analyst(llm: BaseChatModel) -> Callable[[AgentState], CryptoRe
             "messages": [AIMessage(content=report)],
             "crypto_report": report,
             "crypto_context_data": context_data,
+            "crypto_futures_advisor_context": advisor_context,
             "crypto_derivatives_data": derivatives_data,
         }
 
