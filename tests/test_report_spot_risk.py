@@ -102,8 +102,8 @@ def test_run_start_sensitivity_requires_marks_on_all_nonzero_legs(
         currency="USDT",
         portfolio_value=10000,
         positions=(
-            Position(ticker="ETH-USD", quantity=2, mark_price=1500),
-            Position(ticker="ETHUSDT", quantity=1, mark_price=second_mark),
+            Position(ticker="ETH-USDT", quantity=2, mark_price=1500, average_price=1200),
+            Position(ticker="ETHUSDT", quantity=1, mark_price=second_mark, average_price=1800),
             Position(ticker="ETHUSD", quantity=0, mark_price=zero_mark),
         ),
     )
@@ -115,6 +115,9 @@ def test_run_start_sensitivity_requires_marks_on_all_nonzero_legs(
     if available:
         assert "4,500.00 USDT" in result
         assert "loss 450.00 USDT; portfolio decline 4.50%" in result
+        assert "1,400.00 USDT; reference mark: 1,500.00 USDT" in result
+        assert "unrealized P&L: +300.00 USDT (+7.14%)" in result
+        assert "breakeven distance from mark: -6.67%" in result
     else:
         assert "Spot downside sensitivity: unavailable" in result
         assert "4,500.00" not in result and "450.00" not in result
