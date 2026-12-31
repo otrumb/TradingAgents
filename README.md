@@ -213,6 +213,52 @@ tradingagents --ticker NVDA --date 2026-09-23 --analysts market,news,fundamental
 ```
 Each flag skips only its own question. Run without a terminal, a missing answer stops the run before it starts and names the flag or variable to set.
 
+### Crypto Deep Research
+
+Deep Research runs the selected analysts, research debate, Trader, risk debate, Portfolio Manager and eligible Futures Outlook. Saved reports go under `results_dir/reports` and include an AI Market Advisor summary when Spot advice or enriched Futures Outlook is available. For a quick rule-only check without an LLM, use Futures Watch below.
+
+New CLI report directories include `deep_research_metrics.json`. `spot_advisor_structured_success` is `true` when the Portfolio Manager produced a valid Spot Advisor, even if all its advice was filtered out. `spot_advisor_display_success` is `true` only when at least one Advisor field survives the report filters; fallback guidance does not count. `spot_advisor_diagnostic` records the typed outcome code: `filtered_advice` means valid advice did not reach display, while `no_usable_advice` means the Portfolio Manager returned a valid structured decision without a usable optional Advisor, not that the structured decision failed. Both flags are `false` for `no_usable_advice` or a known structured-output failure or unavailability. All three fields are `null` when the diagnostic is missing, empty, or unrecognized, including legacy runs without a typed outcome.
+
+Run from the repo with the provider, models and credentials configured. For unattended runs, also set `TRADINGAGENTS_OUTPUT_LANGUAGE`, `TRADINGAGENTS_MAX_DEBATE_ROUNDS` and `TRADINGAGENTS_MAX_RISK_ROUNDS` as above. PowerShell example using today's UTC date:
+
+```powershell
+.\.venv\Scripts\python.exe -m cli.main --ticker BTC-USD --date ([DateTime]::UtcNow.ToString('yyyy-MM-dd')) --analysts "market,crypto,news,sentiment" --portfolio .\portfolio.json --save --no-show
+```
+
+In Command Prompt, replace the example date with your analysis date (use today's UTC date for a current run):
+
+```cmd
+.\.venv\Scripts\python.exe -m cli.main --ticker BTC-USD --date 2026-09-23 --analysts "market,crypto,news,sentiment" --portfolio .\portfolio.json --save --no-show
+```
+
+Omit `--portfolio` if you don't have a local holdings file. Example `portfolio.json` (illustrative values; use holdings and cash as of the analysis date):
+
+```json
+{
+  "currency": "USD",
+  "cash": 1000,
+  "positions": [{"ticker": "BTC-USD", "quantity": 0.02}],
+  "advisory_profile": {
+    "horizon": "six months",
+    "risk": "moderate",
+    "cash_floor": 500,
+    "asset_cap": 0.25,
+    "dca": "prefer gradual entries",
+    "futures_style": "reference only"
+  }
+}
+```
+
+`quantity` is in asset units, and `cash` is free cash in `currency`. Use `"positions": []` for an explicitly flat book; omitting `--portfolio` leaves holdings unknown. `advisory_profile` and all its keys may be omitted or set to `null`. Unknown profile keys are rejected.
+
+| Profile key | Accepted JSON value (besides `null`) |
+|---|---|
+| `horizon`, `risk`, `dca`, `futures_style` | Free-text string, 1-120 characters after trimming whitespace. No fixed list of values. |
+| `cash_floor` | Finite number at least `0`, in book currency (not a percentage). |
+| `asset_cap` | Finite fraction from `0` to `1`, inclusive; `0.25` means 25%. |
+
+Use JSON numbers, not quoted strings, for numeric preferences. These are preferences only, not sizing limits, trade authorization, or instructions to place orders.
+
 ### Rule-only Futures Watch
 
 ```bash
@@ -263,7 +309,7 @@ For Windows Task Scheduler, create one daily task at 00:15 UTC. Set **Program/sc
 -NoProfile -NonInteractive -Command "$repo = 'C:\path\to\TradingAgents'; $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd'); & \"$repo\.venv\Scripts\python.exe\" -m cli.main --ticker BTC-USD --date $date --analysts crypto,market,news --save --no-show; if ($LASTEXITCODE -eq 0) { & \"$repo\.venv\Scripts\python.exe\" -m cli.main --ticker ETH-USD --date $date --analysts crypto,market,news --save --no-show; exit $LASTEXITCODE }; exit $LASTEXITCODE"
 ```
 
-Do not allow overlapping runs. Configure cron or Task Scheduler to skip a new launch while a prior run is active. Retry a failed run by invoking its same ticker and launch date again. Journal records with the same ticker and date are idempotent; each saved report uses `results_dir/reports/<ticker>_<timestamp>`, so retries may create multiple report trees. The default `results_dir` is `~/.tradingagents/logs`. Each completed analysis also appends its research journal record to `~/.tradingagents/memory/trading_memory.md`, unless `TRADINGAGENTS_MEMORY_LOG_PATH` overrides it.
+Do not allow overlapping runs. Configure cron or Task Scheduler to skip a new launch while a prior run is active. Retry a failed run by invoking its same ticker and launch date again. Journal records with the same ticker and date are idempotent; each default save uses `results_dir/reports/<ticker>_<timestamp>_<unique-id>`, so retries create separate report trees. The default `results_dir` is `~/.tradingagents/logs`. Each completed analysis also appends its research journal record to `~/.tradingagents/memory/trading_memory.md`, unless `TRADINGAGENTS_MEMORY_LOG_PATH` overrides it.
 
 At start-up the interactive CLI mentions a newer release and notices from Tauric Research. It checks at most once a day, in the background, and sends nothing about your runs; set `TRADINGAGENTS_NO_UPDATE_CHECK=1` to turn it off. Runs without a terminal never check.
 
