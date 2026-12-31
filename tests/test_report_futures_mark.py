@@ -5,9 +5,11 @@ from pathlib import Path
 import pytest
 
 from tests.test_futures_outlook import snapshot
+from tradingagents.dataflows.crypto_live_models import LiveCryptoContext, LiveSourceSnapshot
 from tradingagents.dataflows.crypto_models import Asset, CryptoContext, Metric, SourceSnapshot
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WATCH_SAFETY_LAG, WatchSnapshot
+from tradingagents.dataflows.futures_outlook_models import prepare_outlook_input
 from tradingagents.report_decision import decision_summary
 from tradingagents.report_futures_scenarios import scenario_heading
 from tradingagents.report_language import ReportLanguage
@@ -103,8 +105,13 @@ def _state(source: WatchSnapshot, context: CryptoContext | None) -> dict[str, st
 
 @pytest.mark.parametrize("language", ["en", "vi"])
 @pytest.mark.parametrize("asset", ["BTC", "ETH"])
+@pytest.mark.parametrize("verified_clock", [False, True])
 def test_later_mark_compares_both_boundaries_without_changing_report_authority(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, language: ReportLanguage, asset: Asset
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    language: ReportLanguage,
+    asset: Asset,
+    verified_clock: bool,
 ) -> None:
     source = _snapshot(asset)
     assert source.observable_at is not None
@@ -116,7 +123,19 @@ def test_later_mark_compares_both_boundaries_without_changing_report_authority(
             return created_at
 
     monkeypatch.setattr("tradingagents.reporting.datetime", ReportClock)
-    state = _state(source, _context(source))
+    context = _context(source)
+    if verified_clock:
+        (row,) = context.snapshots
+        assert row.observed_at is not None
+        live_row = LiveSourceSnapshot(
+            **{
+                **row.model_dump(),
+                "fetched_at": row.observed_at - timedelta(milliseconds=461),
+                "premium_index_server_time": row.observed_at + timedelta(milliseconds=610),
+            }
+        )
+        context = LiveCryptoContext(asset=asset, snapshots=(live_row,))
+    state = _state(source, context)
     baseline = decision_summary(_state(source, None), language)
 
     write_report_tree(
@@ -175,6 +194,10 @@ def test_later_mark_compares_both_boundaries_without_changing_report_authority(
         "absent",
         "stale",
         "future",
+        "outside_run_window",
+        "stale_at_watch",
+        "duplicate_rows",
+        "duplicate_marks",
         "unknown_time",
         "before_close",
         "equal_close",
@@ -189,6 +212,7 @@ def test_later_mark_compares_both_boundaries_without_changing_report_authority(
         "unit",
         "historical",
         "date",
+        "prior_run_date",
     ],
 )
 def test_ineligible_mark_is_unavailable_without_changing_watch(
@@ -206,6 +230,18 @@ def test_ineligible_mark_is_unavailable_without_changing_watch(
             row = row.model_copy(update={"fetched_at": row.fetched_at + timedelta(minutes=3)})
         case "future":
             mark = mark.model_copy(update={"observed_at": row.fetched_at + timedelta(seconds=1)})
+        case "outside_run_window":
+            assert source.observable_at is not None
+            collected = source.observable_at + timedelta(minutes=16)
+            row = row.model_copy(update={"fetched_at": collected, "observed_at": collected})
+            mark = mark.model_copy(update={"observed_at": collected})
+        case "stale_at_watch":
+            assert source.observable_at is not None
+            collected = source.observable_at - timedelta(minutes=3)
+            row = row.model_copy(update={"fetched_at": collected, "observed_at": collected})
+            mark = mark.model_copy(update={"observed_at": collected})
+        case "duplicate_rows" | "duplicate_marks" | "prior_run_date":
+            pass
         case "unknown_time":
             mark = mark.model_copy(update={"observed_at": None})
         case "before_close" | "equal_close":
@@ -217,7 +253,9 @@ def test_ineligible_mark_is_unavailable_without_changing_watch(
         case "endpoint":
             row = row.model_copy(update={"endpoint": row.endpoint.replace("BTCUSDT", "ETHUSDT")})
         case "unknown_endpoint_policy":
-            monkeypatch.setattr("tradingagents.report_futures_mark.endpoints", lambda *_: ())
+            monkeypatch.setattr(
+                "tradingagents.dataflows.futures_live_mark.endpoints", lambda *_: ()
+            )
         case "snapshot_symbol":
             row = row.model_copy(update={"coverage": "ETHUSDT"})
         case "metric_symbol":
@@ -237,14 +275,27 @@ def test_ineligible_mark_is_unavailable_without_changing_watch(
             assert mark.observed_at is not None
             mark = mark.model_copy(update={"observed_at": mark.observed_at + timedelta(days=1)})
     if fault != "absent":
+        index = mark.model_copy(update={"name": "index_price", "value": Decimal("46000")})
+        metrics = (mark, index, mark) if fault == "duplicate_marks" else (mark, index)
+        row = row.model_copy(update={"metrics": metrics})
         context = context.model_copy(
-            update={"snapshots": (row.model_copy(update={"metrics": (mark,)}),)}
+            update={"snapshots": (row,) * (2 if fault == "duplicate_rows" else 1)}
         )
     state = _state(source, context)
+    baseline = _state(source, None)
+    if fault == "prior_run_date":
+        state["trade_date"] = baseline["trade_date"] = "2024-04-30"
 
     report = decision_summary(state)
+    evidence = prepare_outlook_input(source, evaluate_watch(source), state).context
 
-    assert report == decision_summary(_state(source, None))
+    assert evidence.price_reference is not None
+    assert evidence.price_reference.source == "binance_usdm_closed_bar"
+    assert evidence.price_reference.observed_at == last.close_time
+    assert {item.name for item in evidence.binance_usdm_context}.isdisjoint(
+        {"mark_price", "mark_index_basis_pct"}
+    )
+    assert report == decision_summary(baseline)
     assert "- Later mark: unavailable." in report
     assert "Watch status (1d/4h/1h): ok/ok/ok" in report
 
@@ -256,7 +307,33 @@ def test_fresh_mark_does_not_require_all_watch_timeframes_healthy() -> None:
         update={"series": (daily, four.model_copy(update={"candles": four.candles[:-3]}), hour)}
     )
 
-    report = decision_summary(_state(source, _context(source)))
+    assert source.observable_at is not None
+    collected = source.observable_at + timedelta(minutes=15)
+    observed = collected + timedelta(milliseconds=461)
+    verified = collected + timedelta(milliseconds=1071)
+    (row,) = _context(source).snapshots
+    (mark,) = row.metrics
+    context = LiveCryptoContext(
+        asset="BTC",
+        snapshots=(
+            LiveSourceSnapshot(
+                **{
+                    **row.model_dump(),
+                    "fetched_at": collected,
+                    "observed_at": observed,
+                    "premium_index_server_time": verified,
+                    "metrics": (mark.model_copy(update={"observed_at": observed}),),
+                }
+            ),
+        ),
+    )
+    state = _state(source, context)
+
+    report = decision_summary(state)
+    evidence = prepare_outlook_input(source, evaluate_watch(source), state).context
 
     assert "Watch status (1d/4h/1h): ok/stale/ok" in report
     assert "46556.40 − 46374.60 = 181.80 USDT" in report
+    assert evidence.price_reference is not None
+    assert evidence.price_reference.source == "binance_usdm_mark"
+    assert evidence.price_reference.premium_index_server_time == verified

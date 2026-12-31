@@ -3,18 +3,16 @@
 from datetime import date
 from decimal import Decimal
 
-from pydantic import ValidationError
-
 from tradingagents.agents.rating import run_rating
 from tradingagents.crypto_pattern_report import pattern_sources, validate_patterns
-from tradingagents.dataflows.crypto_models import ContextContractError, CryptoContext
+from tradingagents.dataflows.crypto_live_models import LiveCryptoContext
+from tradingagents.dataflows.crypto_models import ContextContractError
 from tradingagents.dataflows.crypto_relative_models import RelativeBaselineSignal
 from tradingagents.dataflows.crypto_spot_models import SpotPriceContext
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
 from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
-from tradingagents.portfolio_runtime import SpotValuationEvidence
 from tradingagents.relative_run import (
     decimal_text,
     is_relative_run,
@@ -24,7 +22,7 @@ from tradingagents.report_futures_mark import current_mark
 from tradingagents.report_futures_scenarios import render_wait_scenarios
 from tradingagents.report_language import ReportLanguage
 from tradingagents.report_spot_reduction import underweight_explanation
-from tradingagents.report_spot_risk import render_spot_risk
+from tradingagents.report_spot_risk import render_spot_risk, spot_valuation
 from tradingagents.report_summary_context import (
     conflict_explanation,
     flat_sell_explanation,
@@ -90,7 +88,7 @@ def decision_summary(
     if snapshot is not None and watch is not None and watch.action == "wait":
         mark = (
             current_mark(
-                CryptoContext.model_validate_json(state["crypto_context_data"]),
+                LiveCryptoContext.model_validate_json(state["crypto_context_data"]),
                 snapshot,
                 date.fromisoformat(state["trade_date"]),
             )
@@ -100,14 +98,9 @@ def decision_summary(
         scenarios = render_wait_scenarios(snapshot, watch, language, mark=mark)
     spot_risk = []
     if state.get("asset_type") == "crypto":
-        raw_valuation = state.get("spot_valuation_evidence")
-        try:
-            valuation = (
-                SpotValuationEvidence.model_validate_json(raw_valuation) if raw_valuation else None
-            )
-        except ValidationError:
-            valuation = None
-        spot_risk = render_spot_risk(allocation, valuation, language)
+        spot_risk = render_spot_risk(
+            allocation, spot_valuation(state.get("spot_valuation_evidence")), language
+        )
     if language == "vi":
         relative_lines = (
             [
