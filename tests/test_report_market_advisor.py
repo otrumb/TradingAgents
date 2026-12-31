@@ -78,7 +78,12 @@ def test_saved_advisor_integrates_localized_prose_without_promoting_it(
         if vietnamese
         else "Nearby resistance limits room for recovery."
     )
-    data["opportunity"] = {"quality": "conditional", "priority": "short", "rationale": location}
+    data["opportunity"] = {
+        "quality": "conditional",
+        "priority": "long",
+        "scenario": "breakout_long",
+        "rationale": location,
+    }
     state["crypto_futures_outlook_data"] = json.dumps(data)
     state["market_report"] = "Distinct research narrative about liquidity."
     context = report_context(
@@ -119,9 +124,14 @@ def test_saved_advisor_integrates_localized_prose_without_promoting_it(
         assert ("không phải kỳ dự báo" if vietnamese else "not forecast duration") in main
         assert location in main
         assert (
-            "Cơ hội theo AI (chỉ tham khảo): cần xác nhận; phản ứng cho kịch bản Short"
+            "Cơ hội theo AI (chỉ tham khảo): cần xác nhận; Long khi phá kháng cự"
             if vietnamese
-            else "AI opportunity (reference only): conditional; watch Short reaction"
+            else "AI opportunity (reference only): conditional; watch breakout Long"
+        ) in main
+        assert (
+            "Kịch bản Futures thay thế / điều kiện đổi nhận định"
+            if vietnamese
+            else "Alternative Futures scenario / what changes the view"
         ) in main
         assert "999999" not in main and "onerror" not in main
         assert "199 USDT" in main and "201 USDT" in main

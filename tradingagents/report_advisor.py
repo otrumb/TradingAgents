@@ -92,8 +92,8 @@ def _futures_lines(
         ("Futures view", "Nhận định Futures", outlook.rationale),
         ("Conditional opportunity", "Cơ hội có điều kiện", primary.rationale if primary else None),
         (
-            "Main Futures risk / counter-case",
-            "Rủi ro / phản biện Futures",
+            "Alternative Futures scenario / what changes the view",
+            "Kịch bản Futures thay thế / điều kiện đổi nhận định",
             counter.rationale if counter else None,
         ),
     ]
@@ -111,6 +111,15 @@ def _futures_lines(
             "short": ("Short reaction", "phản ứng cho kịch bản Short"),
             "neither": ("neither side", "không ưu tiên bên nào"),
         }[opportunity.priority]
+        if opportunity.scenario is not None:
+            priority = {
+                "breakout_long": ("breakout Long", "Long khi phá kháng cự"),
+                "pullback_long": ("pullback Long", "Long khi giá hồi về hỗ trợ"),
+                "rejection_short": (
+                    "rejection Short",
+                    "Short khi giá bị từ chối tại kháng cự",
+                ),
+            }[opportunity.scenario]
         lines.append(
             label(
                 language,
