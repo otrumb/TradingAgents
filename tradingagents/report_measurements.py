@@ -19,6 +19,7 @@ from tradingagents.dataflows.crypto_forecast_scoring import aggregate_forecasts,
 from tradingagents.dataflows.crypto_models import FrozenModel
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchSnapshot
+from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook
 from tradingagents.dataflows.symbols import crypto_base, normalize_symbol
 from tradingagents.forecast_cohort_reporting import (
     comparison_document,
@@ -35,6 +36,14 @@ from tradingagents.report_delta import (
     compare_report,
 )
 from tradingagents.report_entry_quality import EntryQuality as EntryQuality
+from tradingagents.report_futures_outlook import validated_outlook
+from tradingagents.report_prior_call import (
+    PriorCallReview,
+    PriorDateComparison,
+    prior_date_delta,
+    review_prior_call,
+    verified_journal_prior_delta,
+)
 from tradingagents.report_prior_levels import PriorLevelObservation, observe_prior_levels
 from tradingagents.report_runs import ReportRunMetadata
 from tradingagents.report_watch_history import WatchHistory, observe_watch_history
@@ -60,6 +69,8 @@ class ReportContext(FrozenModel):
     ] = "unavailable_missing_comparable_watch_details"
     prior_level_observation: PriorLevelObservation | None = None
     watch_history: WatchHistory = WatchHistory(status="missing_authenticated_watch")
+    prior_call_review: PriorCallReview | None = None
+    prior_date_comparison: PriorDateComparison | None = None
 
 
 def report_context(
@@ -71,12 +82,14 @@ def report_context(
     saved_run: ReportRunMetadata | None = None,
     prior_watch: WatchSnapshot | None = None,
     saved_watch_comparable: bool = True,
+    saved_outlook: FuturesReferenceOutlook | None = None,
+    saved_prior_date: ReportSnapshot | None = None,
 ) -> ReportContext | None:
     if state.get("asset_type") != "crypto":
         return None
     current, forecast = run_facts(state)
     history = tuple(
-        journal_report_snapshot(entry)
+        (entry, journal_report_snapshot(entry))
         for entry in journal.load_entries()
         if "report_snapshot" in entry
     )
@@ -181,13 +194,15 @@ def report_context(
     delta = (
         compare_report(current, prior_run.snapshot)
         if prior_run is not None
-        else compare_prior_report(current, history)
+        else compare_prior_report(current, (snapshot for _, snapshot in history))
     )
     symbol = f"{crypto_base(state['company_of_interest'])}USDT"
     cohort_rows = journal_cohort_rows(
         tuple(entry for entry in journal.load_entries() if entry["date"] < state["trade_date"]),
         outcome_cutoff=evidence.cutoff if evidence is not None else None,
     )
+    levels = observe_prior_levels(prior_watch, evidence) if saved_run is not None else None
+    timeline = observe_watch_history(history_anchor, evidence if forecast is not None else None)
     return ReportContext(
         snapshot=current,
         current_watch_reasons=forecast.decision.reasons if forecast is not None else (),
@@ -196,11 +211,22 @@ def report_context(
         saved_watch_delta_status="available"
         if saved_delta is not None and saved_delta.watch_details is not None
         else "unavailable_missing_comparable_watch_details",
-        prior_level_observation=observe_prior_levels(prior_watch, evidence)
-        if saved_run is not None
+        prior_level_observation=levels,
+        watch_history=timeline,
+        prior_date_comparison=prior_date_delta(
+            current, verified_journal_prior_delta(current, history, evidence), saved_prior_date
+        )
+        if saved_delta is not None and saved_delta.previous_date == current.trade_date
         else None,
-        watch_history=observe_watch_history(
-            history_anchor, evidence if forecast is not None else None
+        prior_call_review=review_prior_call(
+            saved_run,
+            current,
+            evidence,
+            history=timeline,
+            levels=levels,
+            watch_delta=saved_delta.watch_details if saved_delta is not None else None,
+            previous_outlook=saved_outlook,
+            current_outlook=validated_outlook(state) if timeline.status == "available" else None,
         ),
         delta=delta,
         prior_run_created_at=prior_run.created_at if prior_run is not None else None,

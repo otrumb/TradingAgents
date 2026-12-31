@@ -1,5 +1,6 @@
 """Completed report runs, independent of journal and forecast samples."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,8 +12,10 @@ from pydantic import AwareDatetime, Field, ValidationError, model_validator
 from tradingagents.dataflows.crypto_models import ContextContractError, FrozenModel
 from tradingagents.dataflows.crypto_watch_evaluator import evaluate_watch
 from tradingagents.dataflows.crypto_watch_models import WatchDecision, WatchSnapshot
+from tradingagents.dataflows.futures_outlook_models import FuturesReferenceOutlook, ReviewPoint
 from tradingagents.dataflows.symbols import normalize_symbol, safe_ticker_component
 from tradingagents.report_delta import ReportSnapshot, WatchDetails
+from tradingagents.report_futures_outlook import validated_outlook
 
 
 class ReportRunMetadata(FrozenModel):
@@ -44,6 +47,11 @@ class ReportRunMetadata(FrozenModel):
 class ReportRunSelection:
     metadata: ReportRunMetadata
     watch: WatchSnapshot | None
+    outlook: FuturesReferenceOutlook | None = None
+
+    @property
+    def review_point(self) -> ReviewPoint | None:
+        return self.outlook.review_point if self.outlook is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +95,20 @@ def _watch_artifacts(
     return _WatchArtifacts(snapshot=snapshot, decision=decision, evidence=evidence)
 
 
+def _snapshot_matches(directory: Path, root: Path, prior: ReportSnapshot) -> bool:
+    path = directory / "evidence" / "report_snapshot.json"
+    try:
+        resolved = path.resolve(strict=True)
+        return (
+            not path.is_symlink()
+            and resolved.is_relative_to(directory)
+            and resolved.is_relative_to(root)
+            and ReportSnapshot.model_validate_json(resolved.read_bytes(), strict=True) == prior
+        )
+    except (OSError, RuntimeError, ValidationError):
+        return False
+
+
 def _artifacts_match(artifacts: _WatchArtifacts | None, prior: ReportRunMetadata) -> bool:
     if artifacts is None:
         return False
@@ -99,20 +121,17 @@ def _artifacts_match(artifacts: _WatchArtifacts | None, prior: ReportRunMetadata
     )
 
 
-def _latest_candidate(
+def _run_candidates(
     reports_dir: Path,
     destination: Path,
     current: ReportRunMetadata,
-    *,
-    same_day: bool,
-) -> tuple[Path, _RunCandidate] | None:
+) -> Iterator[tuple[Path, _RunCandidate]]:
     prefix = safe_ticker_component(current.ticker) + "_"
-    candidates: list[tuple[AwareDatetime, str, _RunCandidate]] = []
     try:
         root = reports_dir.resolve()
         resolved_destination = destination.resolve()
     except (OSError, RuntimeError):
-        return None
+        return
     for directory in reports_dir.glob(f"{prefix}*"):
         sidecar = directory / "evidence" / "report_run.json"
         try:
@@ -132,20 +151,44 @@ def _latest_candidate(
             )
         except (OSError, RuntimeError, ValidationError):
             continue
-        eligible_date = (
-            prior.trade_date == current.trade_date
-            if same_day
-            else prior.trade_date <= current.trade_date
-        )
         if (
             normalize_symbol(prior.ticker) == normalize_symbol(current.ticker)
-            and eligible_date
+            and prior.trade_date <= current.trade_date
             and prior.created_at < current.created_at
         ):
-            candidates.append((prior.created_at, directory.name, _RunCandidate(candidate, prior)))
-    if not candidates:
+            yield root, _RunCandidate(candidate, prior)
+
+
+def _saved_outlook(
+    candidate: _RunCandidate, root: Path, artifacts: _WatchArtifacts
+) -> FuturesReferenceOutlook | None:
+    watch = artifacts.evidence
+    prior = candidate.metadata
+    if watch is None or prior.snapshot.outlook_leaning in (None, "unavailable"):
         return None
-    return root, max(candidates, key=lambda item: (item[0], item[1]))[2]
+    path = candidate.directory / "evidence" / "crypto_futures_outlook.json"
+    try:
+        resolved = path.resolve(strict=True)
+        if (
+            path.is_symlink()
+            or not resolved.is_relative_to(candidate.directory)
+            or not resolved.is_relative_to(root)
+        ):
+            return None
+        outlook = validated_outlook(
+            {
+                "asset_type": "crypto",
+                "company_of_interest": prior.ticker,
+                "crypto_futures_watch_evidence": watch.model_dump_json(),
+                "crypto_futures_watch_data": artifacts.decision.model_dump_json(),
+                "crypto_futures_outlook_data": resolved.read_text(encoding="utf-8"),
+            }
+        )
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if outlook is not None and outlook.leaning == prior.snapshot.outlook_leaning:
+        return outlook
+    return None
 
 
 def latest_saved_run(
@@ -154,7 +197,11 @@ def latest_saved_run(
     current: ReportRunMetadata,
     current_watch: WatchSnapshot | None,
 ) -> ReportRunSelection | None:
-    selected = _latest_candidate(reports_dir, destination, current, same_day=False)
+    selected = max(
+        _run_candidates(reports_dir, destination, current),
+        key=lambda item: (item[1].metadata.created_at, item[1].directory.name),
+        default=None,
+    )
     if selected is None:
         return None
     root, candidate = selected
@@ -180,14 +227,29 @@ def latest_saved_run(
         )
     ):
         watch = None
-    return ReportRunSelection(metadata=prior, watch=watch)
+    outlook = (
+        _saved_outlook(candidate, root, artifacts)
+        if watch is not None
+        and artifacts is not None
+        and (prior.completed_at is None or prior.completed_at < current.created_at)
+        else None
+    )
+    return ReportRunSelection(metadata=prior, watch=watch, outlook=outlook)
 
 
 def latest_prior_run(
     reports_dir: Path, destination: Path, current: ReportRunMetadata
 ) -> ReportRunMetadata | None:
     """Read only matching sibling sidecars; timestamps, never mtimes, order runs."""
-    selected = _latest_candidate(reports_dir, destination, current, same_day=True)
+    selected = max(
+        (
+            item
+            for item in _run_candidates(reports_dir, destination, current)
+            if item[1].metadata.trade_date == current.trade_date
+        ),
+        key=lambda item: (item[1].metadata.created_at, item[1].directory.name),
+        default=None,
+    )
     if selected is None:
         return None
     root, candidate = selected
@@ -204,6 +266,63 @@ def latest_prior_run(
             )
         }
     )
+
+
+def latest_saved_prior_date(
+    reports_dir: Path,
+    destination: Path,
+    current: ReportRunMetadata,
+    current_watch: WatchSnapshot | None,
+) -> ReportSnapshot | None:
+    """Select latest authenticated prior analysis date, known before this run's evidence."""
+    observable = current_watch.observable_at if current_watch is not None else None
+    before = min(current.created_at, observable) if observable is not None else current.created_at
+    candidates = sorted(
+        (
+            item
+            for item in _run_candidates(reports_dir, destination, current)
+            if item[1].metadata.trade_date < current.trade_date
+            and (completed := item[1].metadata.completed_at) is not None
+            and completed < before
+        ),
+        key=lambda item: (
+            item[1].metadata.trade_date,
+            item[1].metadata.created_at,
+            item[1].directory.name,
+        ),
+        reverse=True,
+    )
+    for root, candidate in candidates:
+        prior = candidate.metadata
+        artifacts = _watch_artifacts(candidate.directory, root, require_evidence=True)
+        if not (
+            artifacts is not None and artifacts.snapshot == prior.snapshot
+        ) and not _snapshot_matches(candidate.directory, root, prior.snapshot):
+            continue
+        watch = artifacts.evidence if artifacts is not None else None
+        comparable = (
+            _artifacts_match(artifacts, prior)
+            and watch is not None
+            and watch.cutoff is not None
+            and watch.observable_at is not None
+            and prior.completed_at is not None
+            and watch.observable_at <= prior.completed_at
+            and current_watch is not None
+            and current_watch.cutoff is not None
+            and watch.cutoff < current_watch.cutoff
+        )
+        outlook_verified = (
+            comparable
+            and artifacts is not None
+            and _saved_outlook(candidate, root, artifacts) is not None
+        )
+        return prior.snapshot.model_copy(
+            update={
+                "watch_details": prior.snapshot.watch_details if comparable else None,
+                "outlook_leaning": prior.snapshot.outlook_leaning if outlook_verified else None,
+            }
+        )
+    return None
 
 
 def write_run_metadata(path: Path, metadata: ReportRunMetadata) -> None:
