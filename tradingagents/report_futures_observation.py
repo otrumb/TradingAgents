@@ -432,6 +432,57 @@ def _nearby_4h_reference(
     return f"  - {heading}: {label(language, *title)} {approximation}{price} ({note})."
 
 
+def _advisor_4h_range(
+    snapshot: WatchSnapshot, evidence: ObservationEvidence, language: ReportLanguage
+) -> str:
+    four = snapshot.series[1]
+    cutoff = snapshot.cutoff
+    watch = evidence.watch
+    if watch.statuses[1] != "ok" or four.failure is not None or not four.candles or cutoff is None:
+        return ""
+    candle = four.candles[-1]
+    if (
+        not _closed_contiguous((candle,), cutoff)
+        or cutoff - candle.close_time > FRESHNESS["4h"]
+        or candle.close_time != watch.latest_close_times[1]
+        or candle.close != watch.latest_closes[1]
+        or (
+            four.decision_window_start is not None and candle.open_time < four.decision_window_start
+        )
+    ):
+        return ""
+
+    title = label(
+        language,
+        "Latest finalized 4h candle (reference only)",
+        "Nến 4h đã chốt gần nhất (chỉ tham khảo)",
+    )
+    headers = [
+        label(language, "Low (USDT)", "Đáy (USDT)"),
+        label(language, "High (USDT)", "Đỉnh (USDT)"),
+    ]
+    levels = candle.low, candle.high
+    values = [compact_price(level, language) for level in levels]
+    # Report composition supplies only an eligible same-run mark, never the fallback close.
+    mark = evidence.mark
+    if (
+        mark is not None
+        and mark.value is not None
+        and mark.observed_at is not None
+        and mark.observed_at > candle.close_time
+    ):
+        headers.extend(
+            (
+                label(language, "Mark vs low", "Mark so với đáy"),
+                label(language, "Mark vs high", "Mark so với đỉnh"),
+            )
+        )
+        values.extend(_signed_side(mark.value, level, language, compact=True) for level in levels)
+    rows = (headers, ["---"] * len(headers), values)
+    table = "\n".join("| " + " | ".join(row) + " |" for row in rows)
+    return f"\n**{title}**\n\n{table}\n"
+
+
 def render_observation_group(
     snapshot: WatchSnapshot,
     evidence: ObservationEvidence,
@@ -541,6 +592,7 @@ def render_observation_group(
                     *_bracketed_reactions(_ReactionInputs(anchor, projected, fixed), language),
                     reference,
                     *_threshold_lines(candles, evidence, language, projected, compact=True),
+                    _advisor_4h_range(snapshot, evidence, language),
                 ),
             )
         )

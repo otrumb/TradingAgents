@@ -162,3 +162,90 @@ def test_advisor_localizes_btc_prices_without_rounding_away_gap_direction(
     price, level, relation = display
     assert f"{price} (premiumIndex; {mark.observed_at.isoformat()})" in report
     assert any(f"{level} (" in line and relation in line for line in report.splitlines())
+
+
+@pytest.mark.parametrize(
+    ("language", "raw_mark", "expected"),
+    [
+        (
+            "en",
+            "1638.49879167",
+            ("1,637.76", "1,655.60", "above (+0.74 USDT)", "below (−17.10 USDT)"),
+        ),
+        (
+            "vi",
+            "1638.49879167",
+            ("1.637,76", "1.655,60", "trên (+0,74 USDT)", "dưới (−17,10 USDT)"),
+        ),
+        (
+            "en",
+            "1637.75999999",
+            ("1,637.76", "1,655.60", "below (−0.00000001 USDT)", "below (−17.84 USDT)"),
+        ),
+        ("vi", "1656.60", ("1.637,76", "1.655,60", "trên (+18,84 USDT)", "trên (+1,00 USDT)")),
+        ("en", None, ("1,637.76", "1,655.60")),
+        ("vi", None, ("1.637,76", "1.655,60")),
+    ],
+)
+def test_compact_advisor_renders_one_finalized_4h_range_with_eligible_mark_distances(
+    language: ReportLanguage, raw_mark: str | None, expected: tuple[str, ...]
+) -> None:
+    source = _snapshot("ETH")
+    daily, four, hour = source.series
+    candle = four.candles[-1].model_copy(
+        update={
+            "low": Decimal("1637.76"),
+            "high": Decimal("1655.60"),
+            "open": Decimal("1640"),
+            "close": Decimal("1640"),
+        }
+    )
+    source = source.model_copy(
+        update={
+            "series": (
+                daily,
+                four.model_copy(update={"candles": (*four.candles[:-1], candle)}),
+                hour,
+            )
+        }
+    )
+    context = _context(source)
+    (row,) = context.snapshots
+    (mark,) = row.metrics
+    if raw_mark is not None:
+        row = row.model_copy(
+            update={"metrics": (mark.model_copy(update={"value": Decimal(raw_mark)}),)}
+        )
+    else:
+        row = row.model_copy(update={"fetched_at": row.fetched_at + timedelta(minutes=3)})
+    state = _state(source, context.model_copy(update={"snapshots": (row,)}))
+    state["spot_advisor_data"] = SpotAdvisor(
+        rationale="Liquidity remains shallow."
+    ).model_dump_json()
+
+    summary = structured_parts(state, language)[0][2][0][2]
+
+    table_rows = [line for line in summary.splitlines() if line.startswith("| ")]
+    _, _, data = table_rows
+    assert tuple(cell.strip() for cell in data.strip("|").split("|")) == expected
+
+
+@pytest.mark.parametrize("at_cutoff", [False, True])
+def test_compact_advisor_omits_4h_range_if_watch_unhealthy_or_candle_at_cutoff(
+    at_cutoff: bool,
+) -> None:
+    source = _snapshot("ETH")
+    daily, four, hour = source.series
+    if at_cutoff:
+        candle = four.candles[-1].model_copy(update={"close_time": source.cutoff})
+        four = four.model_copy(update={"candles": (*four.candles[:-1], candle)})
+    else:
+        four = four.model_copy(update={"candles": four.candles[-1:]})
+    source = source.model_copy(update={"series": (daily, four, hour)})
+
+    report = render_observation_group(
+        source, ObservationEvidence(evaluate_watch(source), None, None, None), "en", advisor=True
+    )
+
+    assert "Finalized 1h close" in report
+    assert not any(line.startswith("| ") for line in report.splitlines())
