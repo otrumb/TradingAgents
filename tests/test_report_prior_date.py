@@ -1,14 +1,23 @@
 import json
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from tests.test_forecast_integration import state
+from tests.test_report_futures_mark import _snapshot, _state
 from tests.test_report_runs import Reports
+from tradingagents.agents.schemas import PortfolioRating, SpotAdvisor
 from tradingagents.dataflows.crypto_watch_models import WatchSnapshot
-from tradingagents.report_delta import ReportSnapshot
+from tradingagents.forecast_journal import run_facts
+from tradingagents.memory import TradingMemoryLog
+from tradingagents.report_delta import ReportSnapshot, compare_report
+from tradingagents.report_measurements import report_context
+from tradingagents.report_prior_call import PriorCallReview, PriorDateComparison
 from tradingagents.report_runs import ReportRunMetadata, latest_saved_prior_date, write_run_metadata
+from tradingagents.reporting import write_report_tree
+from tradingagents.spot_decision import SpotAction, SpotAllocation, derive_spot_action
 
 
 @pytest.mark.parametrize("same_day", [True, False])
@@ -117,3 +126,122 @@ def test_saved_prior_date_ignores_unverified_or_late_reports(tmp_path: Path) -> 
     assert selected.trade_date == date(2026, 1, 6)
     assert selected.rating == "Buy"
     assert selected.outlook_leaning is None
+
+
+@pytest.mark.parametrize(
+    ("matching_review", "include_prior_date"), [(True, True), (False, True), (False, False)]
+)
+def test_compact_advisor_keeps_same_day_and_prior_date_facts_without_repeating_stages(
+    tmp_path: Path, matching_review: bool, include_prior_date: bool
+) -> None:
+    current_state = _state(_snapshot("BTC"), None)
+    current_state.update(trade_date="2026-12-31", final_rating="Hold")
+    allocation = SpotAllocation(ticker="BTC-USD", held_quantity=0)
+    current_state["spot_allocation_data"] = allocation.model_dump_json()
+    current_state["spot_action_data"] = derive_spot_action(
+        allocation, PortfolioRating.HOLD
+    ).model_dump_json()
+    current_state["spot_advisor_data"] = SpotAdvisor(rationale="Range holds.").model_dump_json()
+    current, _ = run_facts(current_state)
+    watch = current.watch_details
+    assert watch is not None
+    daily, four, hourly = watch.timeframes
+    conditions = tuple(
+        condition.model_copy(update={"threshold": condition.threshold + 1})
+        if condition.name == "long:close_above_previous_high"
+        else condition
+        for condition in watch.conditions
+    )
+    saved = current.model_copy(
+        update={
+            "watch_details": watch.model_copy(
+                update={
+                    "timeframes": (
+                        daily,
+                        four.model_copy(update={"signal": "long", "latest_close": Decimal(1)}),
+                        hourly,
+                    ),
+                    "conditions": conditions,
+                }
+            ),
+            "watch_reasons": ("missing_setup",),
+            "spot_action": current.spot_action if matching_review else SpotAction.SELL,
+        }
+    )
+    previous_day = current.model_copy(
+        update={
+            "trade_date": date(2026, 12, 30),
+            "watch_details": watch.model_copy(
+                update={"timeframes": (daily.model_copy(update={"signal": "short"}), four, hourly)}
+            ),
+        }
+    )
+    stamp = datetime(2026, 12, 31, 8, 23, tzinfo=UTC)
+    context = report_context(
+        TradingMemoryLog({"memory_log_path": str(tmp_path / "journal.md")}),
+        current_state,
+        saved_run=ReportRunMetadata(
+            schema_version=1,
+            ticker=saved.ticker,
+            trade_date=saved.trade_date,
+            snapshot=saved,
+            created_at=stamp,
+        ),
+    )
+    assert context is not None and context.saved_delta is not None
+    details = context.saved_delta.watch_details
+    assert details is not None
+    context = context.model_copy(
+        update={
+            "prior_date_comparison": (
+                PriorDateComparison(source="journal", delta=compare_report(current, previous_day))
+                if include_prior_date
+                else None
+            ),
+            "prior_call_review": PriorCallReview(
+                symbol="BTCUSDT",
+                created_at=stamp if matching_review else stamp - timedelta(hours=1),
+                completed_at=stamp + timedelta(minutes=1),
+                previous="short_leaning",
+                current=None,
+                review_point=None,
+                prices=None,
+                watch_changes=(details.timeframes[1],),
+            ),
+        }
+    )
+
+    write_report_tree(
+        current_state,
+        "BTCUSDT",
+        tmp_path,
+        {"output_language": "English"},
+        html=False,
+        report_context=context,
+    )
+
+    advisor = (tmp_path / "0_summary/decision.md").read_text(encoding="utf-8")
+    assert "analysis date=2026-12-31; created at=2026-12-31T08:23:00+00:00" in advisor
+    if include_prior_date:
+        assert (
+            "Previous analysis date: 2026-12-30 (journal); Futures Watch 1d bias short → neutral"
+            in advisor
+        )
+    else:
+        assert "Previous analysis date:" not in advisor
+        assert advisor.count("Latest saved comparison:") == 1
+    assert "4h setup long → neutral" in advisor
+    assert ("4h long -> neutral" in advisor) is not matching_review
+    assert "close price changed" in advisor
+    assert "threshold changed" in advisor
+    assert "missing_setup -> neutral_bias" in advisor
+    assert "Hold -> Hold" not in advisor
+    assert "NO TRADE -> NO TRADE" not in advisor
+    assert "wait -> wait" not in advisor
+    assert ("SELL -> NO TRADE" in advisor) is not matching_review
+    evidence = json.loads((tmp_path / "evidence/report_measurements.json").read_bytes())
+    assert evidence["saved_delta"]["watch_details"]["timeframes"][1]["previous"]["signal"] == "long"
+    if include_prior_date:
+        assert evidence["prior_date_comparison"]["delta"]["previous_date"] == "2026-12-30"
+    else:
+        assert evidence["prior_date_comparison"] is None

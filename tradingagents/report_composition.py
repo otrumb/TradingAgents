@@ -22,7 +22,11 @@ from tradingagents.report_futures_outlook import render_outlook, validated_outlo
 from tradingagents.report_futures_scenarios import scenario_heading
 from tradingagents.report_language import ReportLanguage, label, localized_labels
 from tradingagents.report_measurements import ReportContext
-from tradingagents.report_prior_call import render_prior_call_review, render_prior_date_comparison
+from tradingagents.report_prior_call import (
+    PriorCallReview,
+    render_prior_call_review,
+    render_prior_date_comparison,
+)
 from tradingagents.report_prior_levels import render_prior_levels
 from tradingagents.report_summary_context import (
     baseline_summary,
@@ -39,6 +43,76 @@ REVIEW_LABEL = (
     "- Purpose: for review only\n"
     "- Actionable surface: Decision Summary only\n\n"
 )
+
+
+def _compact_saved_comparison(
+    context: ReportContext, prior: PriorCallReview | None, language: ReportLanguage
+) -> str:
+    delta, created = context.saved_delta, context.saved_run_created_at
+    if delta is None or created is None or delta.previous_date != delta.current_date:
+        return saved_comparison_summary(context, language)
+
+    heading = label(language, "Latest saved comparison", "So sánh báo cáo đã lưu gần nhất")
+    stamp = created.astimezone(UTC).isoformat()
+    facts = [f"analysis date={delta.previous_date}; created at={stamp} (UTC)"]
+    for name, field in (
+        ("Market Bias", delta.rating),
+        ("Spot Action", delta.spot_action),
+        ("Futures Watch", delta.watch_action),
+    ):
+        if field.changed:
+            facts.append(
+                f"{name} {field.previous or 'unavailable'} -> {field.current or 'unavailable'}"
+            )
+    if delta.watch_reasons is not None and delta.watch_reasons.changed:
+        reasons = delta.watch_reasons
+        facts.append(
+            label(language, "WAIT reason", "Lý do WAIT")
+            + f" {', '.join(reasons.previous)} -> {', '.join(reasons.current)}"
+        )
+
+    shown_stages = ()
+    if prior is not None and prior.created_at == created and prior.watch_changes is not None:
+        shown_stages = prior.watch_changes
+    details = delta.watch_details
+    if details is None:
+        facts.append(f"Futures Watch: {context.saved_watch_delta_status}")
+    else:
+        for frame in details.timeframes:
+            before, after = frame.previous, frame.current
+            if before is None or after is None:
+                continue
+            evidence_time = before.latest_close_time != after.latest_close_time
+            threshold = False
+            for condition in details.conditions:
+                old, new = condition.previous, condition.current
+                if condition.interval == frame.interval and old is not None and new is not None:
+                    evidence_time |= old.as_of != new.as_of
+                    threshold |= old.threshold != new.threshold
+            changes = [
+                label(language, en, vi)
+                for changed, en, vi in (
+                    (
+                        before.latest_close != after.latest_close,
+                        "close price changed",
+                        "giá đóng thay đổi",
+                    ),
+                    (threshold, "threshold changed", "ngưỡng thay đổi"),
+                    (evidence_time, "evidence time updated", "thời điểm bằng chứng cập nhật"),
+                    (
+                        before.status != after.status,
+                        "data status changed",
+                        "trạng thái dữ liệu thay đổi",
+                    ),
+                )
+                if changed
+            ]
+            if before.signal != after.signal and frame not in shown_stages:
+                changes.insert(0, f"{before.signal} -> {after.signal}")
+            if changes:
+                facts.append(f"{frame.interval} " + ", ".join(changes))
+
+    return f"- {heading}: " + "; ".join(facts) + "."
 
 
 def structured_parts(
@@ -141,12 +215,15 @@ def structured_parts(
         )
         if context is not None:
             prior_date = render_prior_date_comparison(context.prior_date_comparison, language)
-            if prior_date:
+            saved_delta = context.saved_delta
+            same_day_saved = (
+                saved_delta is not None and saved_delta.previous_date == saved_delta.current_date
+            )
+            if prior_date or same_day_saved:
+                comparison = _compact_saved_comparison(context, prior, language)
                 if advisor:
-                    advisor = "\n".join(
-                        (advisor, saved_comparison_summary(context, language), prior_date)
-                    )
-                elif summary:
+                    advisor = "\n".join(filter(None, (advisor, comparison, prior_date)))
+                elif summary and prior_date:
                     summary = f"{summary}\n\n{prior_date}"
         if prior is not None and not advisor:
             summary = "\n\n".join(
