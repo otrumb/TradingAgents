@@ -6,6 +6,7 @@ fabricated the other side's position. All five debators (bull, bear, and the
 three risk analysts) now substitute an explicit opening marker when the opponent
 has not spoken, and pass a real argument through unchanged.
 """
+
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -20,9 +21,12 @@ from tradingagents.agents.risk_mgmt.conservative_debator import create_conservat
 from tradingagents.agents.risk_mgmt.neutral_debator import create_neutral_debator
 
 _REPORTS = {
-    "company_of_interest": "AAPL", "asset_type": "stock",
-    "market_report": "m", "sentiment_report": "s",
-    "news_report": "n", "fundamentals_report": "f",
+    "company_of_interest": "AAPL",
+    "asset_type": "stock",
+    "market_report": "m",
+    "sentiment_report": "s",
+    "news_report": "n",
+    "fundamentals_report": "f",
 }
 
 
@@ -39,23 +43,32 @@ def _investment_state(current_response):
         **_REPORTS,
         "count": 0,
         "investment_debate_state": {
-            "history": "", "bull_history": "", "bear_history": "",
-            "current_response": current_response, "count": 0,
+            "history": "",
+            "bull_history": "",
+            "bear_history": "",
+            "current_response": current_response,
+            "count": 0,
         },
     }
 
 
 def _risk_state(**responses):
     base = {
-        "current_aggressive_response": "", "current_conservative_response": "",
-        "current_neutral_response": "", "history": "", "aggressive_history": "",
-        "conservative_history": "", "neutral_history": "", "count": 0,
+        "current_aggressive_response": "",
+        "current_conservative_response": "",
+        "current_neutral_response": "",
+        "history": "",
+        "aggressive_history": "",
+        "conservative_history": "",
+        "neutral_history": "",
+        "count": 0,
     }
     base.update(responses)
     return {**_REPORTS, "trader_investment_plan": "plan", "risk_debate_state": base}
 
 
 # --- shared helper ----------------------------------------------------------
+
 
 @pytest.mark.unit
 def test_helper_marks_empty_and_passes_through():
@@ -64,6 +77,7 @@ def test_helper_marks_empty_and_passes_through():
 
 
 # --- researchers ------------------------------------------------------------
+
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
@@ -77,15 +91,26 @@ def test_researcher_opening_has_no_phantom_opponent(factory, opponent):
 
 
 @pytest.mark.unit
-def test_researcher_passes_real_opponent_argument():
+@pytest.mark.parametrize(
+    "factory,opponent",
+    [(create_bull_researcher, "Bear"), (create_bear_researcher, "Bull")],
+)
+def test_researcher_later_turn_receives_history_and_latest_argument(factory, opponent: str) -> None:
     captured = {}
-    state = _investment_state("Bear Analyst: valuation is stretched")
-    create_bull_researcher(_capturing_llm(captured))(state)
-    assert "valuation is stretched" in captured["prompt"]
+    latest = f"{opponent} Analyst: demand changed this quarter"
+    previous = "Earlier round: debt refinancing is overdue"
+    state = _investment_state(latest)
+    state["investment_debate_state"].update(history=previous, count=3)
+
+    factory(_capturing_llm(captured))(state)
+
+    assert previous in captured["prompt"]
+    assert latest in captured["prompt"]
     assert "has not spoken yet" not in captured["prompt"]
 
 
 # --- risk debators ----------------------------------------------------------
+
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
@@ -99,13 +124,31 @@ def test_risk_opening_has_no_phantom_opponent(factory):
 
 
 @pytest.mark.unit
-def test_risk_passes_real_opponent_arguments():
+@pytest.mark.parametrize(
+    "factory, speaker",
+    [
+        (create_aggressive_debator, "aggressive"),
+        (create_conservative_debator, "conservative"),
+        (create_neutral_debator, "neutral"),
+    ],
+)
+def test_risk_later_turn_receives_history_and_each_latest_argument(factory, speaker: str) -> None:
     captured = {}
-    state = _risk_state(
-        current_conservative_response="Conservative Analyst: trim risk",
-        current_neutral_response="Neutral Analyst: hold steady",
+    latest = {
+        "aggressive": "Aggressive Analyst: upside changed",
+        "conservative": "Conservative Analyst: trim risk",
+        "neutral": "Neutral Analyst: hold steady",
+    }
+    previous = "Earlier round: liquidity was thin"
+    state = _risk_state(history=previous, count=4)
+    state["risk_debate_state"].update(
+        {f"current_{role}_response": argument for role, argument in latest.items()}
     )
-    create_aggressive_debator(_capturing_llm(captured))(state)
-    assert "trim risk" in captured["prompt"]
-    assert "hold steady" in captured["prompt"]
+
+    factory(_capturing_llm(captured))(state)
+
+    assert previous in captured["prompt"]
+    assert {role for role, argument in latest.items() if argument in captured["prompt"]} == (
+        latest.keys() - {speaker}
+    )
     assert "has not spoken yet" not in captured["prompt"]
