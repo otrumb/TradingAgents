@@ -153,14 +153,29 @@ def test_held_crypto_sensitivity_uses_run_start_allocation(
     unit = currency or (
         "recorded exposure units" if language == "en" else "đơn vị giá trị vị thế đã ghi nhận"
     )
-    assert f"5,600.00 {unit}" in result
-    assert "56.00%" in result
     rows = [line for line in result.splitlines() if line.startswith("  - ") and ": " in line]
-    expected = [
-        ("5%", "280.00", "2.80%"),
-        ("10%", "560.00", "5.60%"),
-        ("20%", "1,120.00", "11.20%"),
-    ]
+    exposure, weight, expected = (
+        (
+            "5.600,00",
+            "56,00%",
+            [
+                ("5%", "280,00", "2,80%"),
+                ("10%", "560,00", "5,60%"),
+                ("20%", "1.120,00", "11,20%"),
+            ],
+        )
+        if language == "vi"
+        else (
+            "5,600.00",
+            "56.00%",
+            [
+                ("5%", "280.00", "2.80%"),
+                ("10%", "560.00", "5.60%"),
+                ("20%", "1,120.00", "11.20%"),
+            ],
+        )
+    )
+    assert f"{exposure} {unit}" in rows[-4] and weight in rows[-4]
     for row, (shock, loss, decline) in zip(rows[-3:], expected, strict=True):
         assert shock in row and f"{loss} {unit}" in row and decline in row
     assert "Spot Action: NO TRADE;" in result
@@ -223,7 +238,8 @@ def test_sensitivity_requires_consistent_typed_valuation(
     risk_rows = [line for line in result.splitlines() if line.startswith("  - ")]
     if available:
         assert len(risk_rows) == 4
-        assert all("0.00 USDT" in row and "0.00%" in row for row in risk_rows)
+        zero = "0,00" if language == "vi" else "0.00"
+        assert all(f"{zero} USDT" in row and f"{zero}%" in row for row in risk_rows)
     else:
         title = "Spot downside sensitivity" if language == "en" else "Độ nhạy giảm giá Spot"
         summary = next(line for line in result.splitlines() if title in line)

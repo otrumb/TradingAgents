@@ -17,10 +17,12 @@ from tradingagents.dataflows.crypto_pattern_models import CryptoPatternEvidence
 from tradingagents.dataflows.crypto_spot_models import CompletedDailyCandle, SpotPriceContext
 from tradingagents.dataflows.symbols import crypto_base
 from tradingagents.portfolio_runtime import SPOT_COST_CURRENCIES, SpotValuationEvidence
+from tradingagents.report_futures_mark import compact_price
 from tradingagents.report_language import ReportLanguage, label
 from tradingagents.spot_decision import SpotAllocation
 
 _SHOCK: Final = Decimal("0.10")
+_VI_SEPARATORS: Final = str.maketrans(",.", ".,")
 _CANDLE_PROVENANCE: Final = frozenset(
     {
         "source",
@@ -44,6 +46,21 @@ def spot_valuation(raw: str | None) -> SpotValuationEvidence | None:
         return SpotValuationEvidence.model_validate_json(raw) if raw else None
     except ValidationError:
         return None
+
+
+def _amount(value: Decimal, language: ReportLanguage, *, signed: bool = False) -> str:
+    if language == "en":
+        return format(value, "+,.2f" if signed else ",.2f")
+    prefix = "+" if signed and not value.is_signed() else ""
+    return prefix + compact_price(value, language)
+
+
+def _percent(value: Decimal, language: ReportLanguage, *, signed: bool = False) -> str:
+    sign = "+" if signed else ""
+    text = format(value, f"{sign}.2%")
+    if language == "vi" and value and text.lstrip("+-") == "0.00%":
+        text = format(value, f"{sign}%").removesuffix("%").rstrip("0") + "%"
+    return label(language, text, text.translate(_VI_SEPARATORS))
 
 
 def render_spot_risk(
@@ -86,10 +103,15 @@ def render_spot_risk(
     )
     held_details = ""
     if compact and held > 0:
-        held_details = label(language, "Quantity", "Số lượng") + f": {held:,f}; "
+        quantity = f"{held:,f}"
+        held_details = (
+            label(language, "Quantity", "Số lượng")
+            + f": {label(language, quantity, quantity.translate(_VI_SEPARATORS))}; "
+        )
         if valuation.cash is not None:
             held_details += (
-                label(language, "Cash", "Tiền mặt") + f": {valuation.cash:,.2f} {unit}; "
+                label(language, "Cash", "Tiền mặt")
+                + f": {_amount(valuation.cash, language)} {unit}; "
             )
     lines = [
         f"- {title} ({allocation.ticker}): "
@@ -103,9 +125,9 @@ def render_spot_risk(
         "  - "
         + held_details
         + label(language, "Current exposure", "Giá trị vị thế hiện tại")
-        + f": {exposure:,.2f} {unit}; "
+        + f": {_amount(exposure, language)} {unit}; "
         + label(language, "portfolio weight", "tỷ trọng danh mục")
-        + f" {weight:.2%}.",
+        + f" {_percent(weight, language)}.",
     ]
     for decline in (_SHOCK,) if compact else (Decimal("0.05"), _SHOCK, Decimal("0.20")):
         lines.append(
@@ -113,9 +135,9 @@ def render_spot_risk(
             + label(language, "Asset decline", "Tài sản giảm")
             + f" {decline:.0%}: "
             + label(language, "loss", "tổn thất")
-            + f" {exposure * decline:,.2f} {unit}; "
+            + f" {_amount(exposure * decline, language)} {unit}; "
             + label(language, "portfolio decline", "danh mục giảm")
-            + f" {weight * decline:.2%}."
+            + f" {_percent(weight * decline, language)}."
         )
     if cost_line:
         lines.append(cost_line)
@@ -134,11 +156,11 @@ def _held_cost_line(
         or allocation.current_exposure != cost.marked_value
     ):
         return ""
-    average = f"{cost.total_cost / cost.quantity:,.2f} {currency}"
-    mark = f"{cost.marked_value / cost.quantity:,.2f} {currency}"
+    average = f"{_amount(cost.total_cost / cost.quantity, language)} {currency}"
+    mark = f"{_amount(cost.marked_value / cost.quantity, language)} {currency}"
     gain = cost.marked_value - cost.total_cost
-    pnl = f"{gain:+,.2f} {currency} ({gain / cost.total_cost:+.2%})"
-    distance = f"{cost.total_cost / cost.marked_value - 1:+.2%}"
+    pnl = f"{_amount(gain, language, signed=True)} {currency} ({_percent(gain / cost.total_cost, language, signed=True)})"
+    distance = _percent(cost.total_cost / cost.marked_value - 1, language, signed=True)
     parity = label(language, "; assumes USD = USDT 1:1", "; giả định USD = USDT 1:1")
     return "  - " + label(
         language,
@@ -150,9 +172,10 @@ def _held_cost_line(
     )
 
 
-def _price_text(price: Decimal) -> str:
+def _price_text(price: Decimal, language: ReportLanguage) -> str:
     whole, _, fraction = f"{price:,f}".partition(".")
-    return f"{whole}.{fraction.rstrip('0').ljust(2, '0')}"
+    text = f"{whole}.{fraction.rstrip('0').ljust(2, '0')}"
+    return label(language, text, text.translate(_VI_SEPARATORS))
 
 
 def _spot_context(state: Mapping[str, str]) -> tuple[SpotPriceContext, date] | None:
@@ -277,7 +300,8 @@ def render_spot_level_sensitivity(state: Mapping[str, str], language: ReportLang
     def scenario(price: Decimal, name: str) -> str:
         # Compare marked values directly; avoid rounding an implied per-unit mark.
         delta = held * price - exposure
-        return f"{name} {_price_text(price)} USDT: {delta:+,.2f} USDT ({delta / exposure * weight:+.2%})"
+        change = _percent(delta / exposure * weight, language, signed=True)
+        return f"{name} {_price_text(price, language)} USDT: {_amount(delta, language, signed=True)} USDT ({change})"
 
     scenarios = (
         scenario(candle.low, label(language, "low", "thấp nhất")),

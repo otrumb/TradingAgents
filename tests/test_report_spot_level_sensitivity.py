@@ -54,14 +54,36 @@ def spot_state() -> dict[str, str]:
     }
 
 
-@pytest.mark.parametrize("language", ["en", "vi"])
+@pytest.mark.parametrize(
+    "language,low,high",
+    [
+        ("en", "1,524.30 USDT: -91.65 USDT (-0.92%)", "1,587.85 USDT: +114.89 USDT (+1.15%)"),
+        ("vi", "1.524,30 USDT: -91,65 USDT (-0,92%)", "1.587,85 USDT: +114,89 USDT (+1,15%)"),
+    ],
+)
 def test_spot_levels_show_signed_portfolio_deltas_from_run_start(
-    spot_state: dict[str, str], language: ReportLanguage
+    spot_state: dict[str, str], language: ReportLanguage, low: str, high: str
 ) -> None:
+    before = spot_state.copy()
     (line,) = render_spot_level_sensitivity(spot_state, language)
 
-    assert "1,524.30 USDT: -91.65 USDT (-0.92%)" in line
-    assert "1,587.85 USDT: +114.89 USDT (+1.15%)" in line
+    assert low in line and high in line
+    assert spot_state == before
+
+
+def test_vietnamese_spot_levels_keep_exact_prices_and_tiny_signed_changes(
+    spot_state: dict[str, str],
+) -> None:
+    payload = json.loads(spot_state["crypto_market_data"])
+    payload["daily_candles"][0].update(
+        low="1552.4999", high="1552.5001", open="1552.50", close="1552.50"
+    )
+    spot_state["crypto_market_data"] = json.dumps(payload)
+
+    (line,) = render_spot_level_sensitivity(spot_state, "vi")
+
+    assert "1.552,4999 USDT: -0,000325 USDT (-0,00000325%)" in line
+    assert "1.552,5001 USDT: +0,000325 USDT (+0,00000325%)" in line
 
 
 @pytest.mark.parametrize(

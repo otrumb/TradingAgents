@@ -137,8 +137,8 @@ def test_saved_advisor_integrates_localized_prose_without_promoting_it(
         assert all(f"{level}{',00' if vietnamese else '.00'} USDT" in main for level in (199, 201))
         assert ("Mốc tham chiếu 4h gần nhất" if vietnamese else "Nearby 4h reference") in main
         if held:
-            assert "500.00 USD" in main and "20.00%" in main
-            assert "Tài sản giảm 10%: tổn thất 50.00 USD; danh mục giảm 2.00%" in main
+            assert "500,00 USD" in main and "20,00%" in main
+            assert "Tài sản giảm 10%: tổn thất 50,00 USD; danh mục giảm 2,00%" in main
             assert "Tài sản giảm 5%" not in main and "Tài sản giảm 20%" not in main
         else:
             assert "Spot downside sensitivity" not in main

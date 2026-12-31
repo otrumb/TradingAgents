@@ -7,9 +7,9 @@ import pytest
 from tradingagents.dataflows.crypto_models import Asset
 from tradingagents.dataflows.crypto_spot_models import IntradayPrice, SpotPriceContext
 from tradingagents.portfolio import PortfolioContext, Position
-from tradingagents.portfolio_runtime import enrich_portfolio
+from tradingagents.portfolio_runtime import SpotValuationEvidence, enrich_portfolio
 from tradingagents.report_spot_risk import render_spot_risk, spot_valuation
-from tradingagents.spot_decision import calculate_spot_allocation
+from tradingagents.spot_decision import SpotAllocation, calculate_spot_allocation
 
 
 def _spot(asset: Asset, price: str) -> SpotPriceContext:
@@ -87,6 +87,35 @@ def test_two_canonical_lots_use_full_precision_runtime_mark() -> None:
     assert "105.22 USDT; reference mark: 100.12 USDT" in row
     assert "unrealized P&L: -20.38 USDT (-4.84%)" in row
     assert "breakeven distance from mark: +5.09%" in row
+
+
+@pytest.mark.parametrize(
+    "marked_value,pnl",
+    [
+        ("1250", "+0,00 USDT (+0,00%)"),
+        ("1250.001", "+0,001 USDT (+0,00008%)"),
+    ],
+)
+def test_vietnamese_compact_risk_preserves_quantity_and_known_cost(
+    marked_value: str, pnl: str
+) -> None:
+    raw = f'''{{"marks_complete":true,"currency":"USDT","cash":"0","held_cost":{{
+        "ticker":"ETH-USD","quantity":"0.12345678","total_cost":"1250",
+        "marked_value":"{marked_value}","usd_parity":false}}}}'''
+    valuation = SpotValuationEvidence.model_validate_json(raw)
+    allocation = SpotAllocation(
+        ticker="ETH-USD",
+        held_quantity=Decimal("0.12345678"),
+        current_exposure=Decimal(marked_value),
+        current_weight=Decimal("0.7654321"),
+    )
+
+    _, position, shock, cost = render_spot_risk(allocation, valuation, "vi", compact=True)
+
+    assert "0,12345678; Tiền mặt: 0,00 USDT" in position
+    assert "1.250,00 USDT; tỷ trọng danh mục 76,54%" in position
+    assert "125,00 USDT; danh mục giảm 7,65%" in shock
+    assert pnl in cost
 
 
 @pytest.mark.parametrize(
