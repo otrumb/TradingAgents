@@ -21,7 +21,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 # LLMs sometimes write a placeholder string ("None", "N/A", ...) into an optional
 # numeric field instead of omitting it. Coerce those to None so the structured
@@ -129,13 +129,15 @@ class ResearchPlan(BaseModel):
 
 def render_research_plan(plan: ResearchPlan) -> str:
     """Render a ResearchPlan to markdown for storage and the trader's prompt context."""
-    return "\n".join([
-        f"**Recommendation**: {plan.recommendation.value}",
-        "",
-        f"**Rationale**: {plan.rationale}",
-        "",
-        f"**Strategic Actions**: {plan.strategic_actions}",
-    ])
+    return "\n".join(
+        [
+            f"**Recommendation**: {plan.recommendation.value}",
+            "",
+            f"**Rationale**: {plan.rationale}",
+            "",
+            f"**Strategic Actions**: {plan.strategic_actions}",
+        ]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -202,20 +204,50 @@ def render_trader_proposal(proposal: TraderProposal) -> str:
     ]
     # Named even when absent, so a reader can tell a level the trader chose not
     # to give from one the schema never asked for.
-    for label, value in (("Entry Price", proposal.entry_price),
-                         ("Stop Loss", proposal.stop_loss),
-                         ("Position Sizing", proposal.position_sizing)):
-        parts.extend(["", f"**{label}**: {value if value is not None and value != '' else 'not provided'}"])
-    parts.extend([
-        "",
-        f"FINAL TRANSACTION PROPOSAL: **{proposal.action.value.upper()}**",
-    ])
+    for label, value in (
+        ("Entry Price", proposal.entry_price),
+        ("Stop Loss", proposal.stop_loss),
+        ("Position Sizing", proposal.position_sizing),
+    ):
+        parts.extend(
+            ["", f"**{label}**: {value if value is not None and value != '' else 'not provided'}"]
+        )
+    parts.extend(
+        [
+            "",
+            f"FINAL TRANSACTION PROPOSAL: **{proposal.action.value.upper()}**",
+        ]
+    )
     return "\n".join(parts)
 
 
 # ---------------------------------------------------------------------------
 # Portfolio Manager
 # ---------------------------------------------------------------------------
+
+
+class SpotAdvisor(BaseModel):
+    """Qualitative reference only, never an order or allocation input."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", str_strip_whitespace=True, str_min_length=1, str_max_length=240
+    )
+
+    rationale: str | None = None
+    supporting_evidence: str | None = None
+    contrary_evidence: str | None = None
+    what_changes_it: str | None = None
+    review_point: str | None = None
+    holding_horizon: str | None = None
+    next_steps: str | None = None
+    dca_condition: str | None = None
+    reduction_condition: str | None = None
+    hold_cash_condition: str | None = None
+
+    @field_validator("*")
+    @classmethod
+    def _qualitative_only(cls, value: str | None) -> str | None:
+        return None if value and any(c.isnumeric() or c == "%" for c in value) else value
 
 
 class PortfolioDecision(BaseModel):
@@ -258,6 +290,22 @@ class PortfolioDecision(BaseModel):
         default=None,
         description="Optional recommended holding period, e.g. '3-6 months'.",
     )
+
+    spot_advisor: SpotAdvisor | None = None
+
+    @field_validator("spot_advisor", mode="before")
+    @classmethod
+    def _optional_advice(
+        cls, value: SpotAdvisor | dict[str, str | None] | None
+    ) -> SpotAdvisor | None:
+        # A malformed optional block must not trigger a retry or lose a valid rating.
+        if value is None:
+            return None
+        try:
+            advice = SpotAdvisor.model_validate(value)
+        except ValidationError:
+            return None
+        return advice if advice.model_dump(exclude_none=True) else None
 
     @field_validator("price_target", mode="before")
     @classmethod
@@ -370,10 +418,12 @@ def render_sentiment_report(report: SentimentReport) -> str:
     narrative so the saved report is both human-readable and machine-parseable
     without regex.
     """
-    return "\n".join([
-        f"**Overall Sentiment:** **{report.overall_band.value}** "
-        f"(Score: {report.overall_score:.1f}/10)",
-        f"**Confidence:** {report.confidence.capitalize()}",
-        "",
-        report.narrative,
-    ])
+    return "\n".join(
+        [
+            f"**Overall Sentiment:** **{report.overall_band.value}** "
+            f"(Score: {report.overall_score:.1f}/10)",
+            f"**Confidence:** {report.confidence.capitalize()}",
+            "",
+            report.narrative,
+        ]
+    )
