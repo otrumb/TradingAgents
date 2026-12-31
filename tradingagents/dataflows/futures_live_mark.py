@@ -5,7 +5,12 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Final
 
 from .crypto_context import endpoints
-from .crypto_live_models import BINANCE_PREMIUM_INDEX, LiveCryptoContext, LiveSourceSnapshot
+from .crypto_live_models import (
+    BINANCE_PREMIUM_INDEX,
+    BinanceAdvisorContext,
+    LiveCryptoContext,
+    LiveSourceSnapshot,
+)
 from .crypto_models import Metric
 from .crypto_watch_models import WatchSnapshot
 
@@ -32,7 +37,9 @@ def live_reference(anchor: datetime | None, collected: datetime) -> datetime | N
 
 
 def premium_index_evidence(
-    context: LiveCryptoContext, snapshot: WatchSnapshot, run_date: date | None
+    context: LiveCryptoContext | BinanceAdvisorContext,
+    snapshot: WatchSnapshot,
+    run_date: date | None,
 ) -> PremiumIndexEvidence | None:
     if context.asset != snapshot.asset:
         return None

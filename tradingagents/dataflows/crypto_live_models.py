@@ -5,7 +5,14 @@ from typing import Final
 
 from pydantic import AwareDatetime, ConfigDict, Field
 
-from .crypto_models import CryptoContext, CryptoContextSummary, Metric, SourceSnapshot
+from .crypto_models import (
+    Asset,
+    CryptoContext,
+    CryptoContextSummary,
+    FrozenModel,
+    Metric,
+    SourceSnapshot,
+)
 from .crypto_spot_models import SpotPriceContext
 
 BINANCE_PREMIUM_INDEX: Final = "https://fapi.binance.com/fapi/v1/premiumIndex"
@@ -82,3 +89,8 @@ class LiveCryptoContext(CryptoContext):
 
 class LiveCryptoAnalystContext(LiveCryptoContext):
     spot_prices: SpotPriceContext
+
+
+class BinanceAdvisorContext(FrozenModel):
+    asset: Asset
+    snapshots: tuple[LiveSourceSnapshot, ...]
