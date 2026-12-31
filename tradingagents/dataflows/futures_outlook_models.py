@@ -66,6 +66,7 @@ class OutlookProvenance(FrozenModel):
 
 
 HorizonText = Annotated[str, Field(min_length=1, max_length=240, pattern=r"\S")]
+OpportunityScenario = Literal["breakout_long", "pullback_long", "rejection_short"]
 
 
 class OutlookHorizons(FrozenModel):
@@ -80,12 +81,24 @@ class OutlookOpportunity(FrozenModel):
     quality: Literal["favorable", "conditional", "unfavorable", "uncertain"]
     priority: Literal["long", "short", "neither"]
     rationale: Annotated[str, Field(min_length=1, max_length=320, pattern=r"\S")]
+    scenario: OpportunityScenario | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def qualitative_advice(self) -> Self:
         if (
             (self.quality in {"unfavorable", "uncertain"} and self.priority != "neither")
             or (self.quality == "favorable" and self.priority == "neither")
+            or (
+                self.scenario is not None
+                and (self.priority, self.scenario)
+                not in {
+                    ("long", "breakout_long"),
+                    ("long", "pullback_long"),
+                    ("short", "rejection_short"),
+                }
+            )
             or has_unsafe_futures_language(self.rationale)
             or has_unsupported_futures_number(self.rationale)
             or any(c in "{}[]`<>*\\%‰‱$€£¥" for c in self.rationale)
