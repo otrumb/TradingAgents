@@ -128,19 +128,23 @@ def test_concurrent_derived_updates_keep_both_facts(
 
 
 @pytest.mark.parametrize(
-    "stamp,accepted",
+    "stamp,delay,accepted",
     [
-        (STAMP, True),
-        (STAMP - timedelta(days=1), False),
-        (STAMP + timedelta(days=1), False),
-        (datetime(2026, 1, 2, 1, tzinfo=timezone(timedelta(hours=2))), True),
-        (datetime(2026, 1, 1, 1, tzinfo=timezone(timedelta(hours=2))), False),
+        (STAMP, timedelta(0), True),
+        (STAMP - timedelta(days=1), timedelta(0), False),
+        (STAMP + timedelta(days=1), timedelta(0), True),
+        (STAMP + timedelta(days=1), timedelta(milliseconds=1), False),
+        (STAMP + timedelta(days=1, milliseconds=1), timedelta(0), False),
+        (STAMP + timedelta(days=2), timedelta(0), False),
+        (datetime(2026, 1, 2, 1, tzinfo=timezone(timedelta(hours=2))), timedelta(0), True),
+        (datetime(2026, 1, 1, 1, tzinfo=timezone(timedelta(hours=2))), timedelta(0), False),
     ],
 )
-def test_forecast_date_matches_journal_in_utc(
-    tmp_path: Path, journal: TradingMemoryLog, stamp: datetime, accepted: bool
+def test_forecast_date_matches_journal_or_exclusive_utc_cutoff(
+    tmp_path: Path, journal: TradingMemoryLog, stamp: datetime, delay: timedelta, accepted: bool
 ) -> None:
-    extensions = {"futures_forecast": forecast("wait", stamp=stamp).model_dump(mode="json")}
+    decision = forecast("wait", stamp=stamp, observable=stamp + delay)
+    extensions = {"futures_forecast": decision.model_dump(mode="json")}
     if accepted:
         journal.store_decision("BTCUSDT", "2026-01-01", "Rating: Buy", extensions=extensions)
         assert journal.load_entries()[0]["futures_forecast"] == extensions["futures_forecast"]

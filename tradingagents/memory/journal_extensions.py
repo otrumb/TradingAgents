@@ -4,7 +4,7 @@ Unknown JSON extensions remain lossless for forward compatibility.
 """
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Final
 
 from pydantic import ValidationError
@@ -89,8 +89,15 @@ def validate_extension_identity(document: JSONObject) -> None:
     if forecast is not None and forecast["decision"]["asset"] != crypto_base(document["ticker"]):
         raise ExtensionError("futures_forecast", "journal ticker mismatch")
     if forecast is not None and forecast["decision"]["as_of"] is not None:
-        decision_date = datetime.fromisoformat(forecast["decision"]["as_of"]).astimezone(UTC).date()
-        if decision_date != date.fromisoformat(document["date"]):
+        decision = forecast["decision"]
+        stamp = datetime.fromisoformat(decision["as_of"]).astimezone(UTC)
+        trade_date = date.fromisoformat(document["date"])
+        exclusive_day_end = (
+            stamp.date() - trade_date == timedelta(days=1)
+            and stamp.time() == time.min
+            and decision["observable_at"] == decision["as_of"]
+        )
+        if stamp.date() != trade_date and not exclusive_day_end:
             raise ExtensionError("futures_forecast", "journal date mismatch")
     outcome = document.get("futures_outcome")
     assessment = document.get("futures_entry_assessment")
