@@ -9,7 +9,7 @@ from pydantic import AwareDatetime, Field, ValidationError
 
 from .crypto_derivatives_features import FUNDING_MAX_AGE, OI_MAX_AGE, with_features
 from .crypto_derivatives_models import DerivativesHistory
-from .crypto_live_models import LiveCryptoContext
+from .crypto_live_models import BINANCE_PREMIUM_INDEX, BinanceAdvisorContext, LiveCryptoContext
 from .crypto_models import FrozenModel
 from .crypto_relative_models import RelativePriceContext
 from .crypto_watch_models import Interval, WatchDecision, WatchSnapshot
@@ -85,10 +85,36 @@ _METRICS: Final = {
 }
 
 
+def binance_advisor_context(context: LiveCryptoContext) -> BinanceAdvisorContext:
+    """Project candidates without deciding eligibility or hiding duplicate premium rows."""
+    symbol = f"{context.asset}USDT"
+    endpoint = f"{BINANCE_PREMIUM_INDEX}?symbol={symbol}"
+    rows = []
+    for row in context.snapshots:
+        exact_premium = row.endpoint == endpoint
+        metrics = ()
+        if row.source == "binance" and row.coverage == symbol:
+            path = row.endpoint.split("?")[0]
+            metrics = tuple(
+                metric
+                for metric in row.metrics
+                if (exact_premium and metric.name == "mark_price")
+                or (
+                    (spec := _METRICS.get(metric.name)) is not None
+                    and path == f"https://fapi.binance.com{spec[2]}"
+                )
+            )
+        # Match count includes failed, wrong-source and wrong-coverage rows at this exact URL.
+        if exact_premium or metrics:
+            rows.append(row.model_copy(update={"metrics": metrics, "unknowns": ()}))
+    return BinanceAdvisorContext(asset=context.asset, snapshots=tuple(rows))
+
+
 def _positioning(
-    raw: str, snapshot: WatchSnapshot, trade_date: str | None
+    context: LiveCryptoContext | BinanceAdvisorContext,
+    snapshot: WatchSnapshot,
+    trade_date: str | None,
 ) -> tuple[Observation, ...]:
-    context = LiveCryptoContext.model_validate_json(raw)
     if context.asset != snapshot.asset:
         return ()
     server_time = snapshot.server_time
@@ -250,17 +276,32 @@ def advisor_evidence(
         )
     observations: list[Observation] = []
     relative: tuple[Observation, ...] = ()
-    for key in ("crypto_context_data", "crypto_derivatives_data"):
+    positioning_key = (
+        "crypto_futures_advisor_context"
+        if "crypto_futures_advisor_context" in channels
+        else "crypto_context_data"
+    )
+    for key in (positioning_key, "crypto_derivatives_data"):
         raw = channels.get(key)
-        if not raw or len(raw) > 1_000_000 or snapshot.as_of is not None:
+        if (
+            snapshot.as_of is not None
+            or not isinstance(raw, str)
+            or not raw
+            or len(raw) > 1_000_000
+        ):
             continue
         try:
-            if key == "crypto_context_data":
-                if snapshot.observable_at != watch.observable_at:
-                    continue
-                values = _positioning(raw, snapshot, channels.get("trade_date"))
-            else:
+            if key == "crypto_derivatives_data":
                 values = _history(raw, watch)
+            elif snapshot.observable_at != watch.observable_at:
+                continue
+            else:
+                context = (
+                    BinanceAdvisorContext.model_validate_json(raw)
+                    if key == "crypto_futures_advisor_context"
+                    else LiveCryptoContext.model_validate_json(raw)
+                )
+                values = _positioning(context, snapshot, channels.get("trade_date"))
         except (ValidationError, DecimalException, OverflowError, TypeError):
             continue
         observations.extend(values)

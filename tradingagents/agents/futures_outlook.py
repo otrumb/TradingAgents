@@ -210,12 +210,16 @@ def _generate_futures_outlook(
             {}
             if state is None
             else {
-                "crypto_context_data": state.get("crypto_context_data", ""),
                 "crypto_derivatives_data": state.get("crypto_derivatives_data", ""),
                 "crypto_relative_evidence": state.get("crypto_relative_evidence", ""),
                 "trade_date": state.get("trade_date", ""),
             }
         )
+        if state is not None:
+            if "crypto_futures_advisor_context" in state:
+                channels["crypto_futures_advisor_context"] = state["crypto_futures_advisor_context"]
+            elif "crypto_context_data" in state:
+                channels["crypto_context_data"] = state["crypto_context_data"]
         evidence = prepare_outlook_input(snapshot, decision, channels)
     except ContextContractError as exc:
         on_failure("input_validation", exc)
