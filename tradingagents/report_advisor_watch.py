@@ -1,4 +1,5 @@
 from tradingagents.dataflows.crypto_watch_models import WatchDecision
+from tradingagents.report_futures_mark import compact_price
 from tradingagents.report_language import ReportLanguage, label
 from tradingagents.report_summary_facts import FuturesSummaryFacts
 
@@ -55,11 +56,12 @@ def render_advisor_watch(watch: WatchDecision, language: ReportLanguage) -> list
             )
         )
     close = watch.latest_closes[2]
+    close_display = compact_price(close, language) if close is not None else str(close)
     lines.append(
         label(
             language,
-            f"- Latest finalized 1h close: {close} USDT.",
-            f"- Giá đóng nến 1h mới nhất: {close} USDT.",
+            f"- Latest finalized 1h close: {close_display} USDT.",
+            f"- Giá đóng nến 1h mới nhất: {close_display} USDT.",
         )
     )
     directions = {
@@ -70,6 +72,7 @@ def render_advisor_watch(watch: WatchDecision, language: ReportLanguage) -> list
         if condition.interval != "1h" or condition.name not in directions:
             continue
         direction = label(language, *directions[condition.name])
+        threshold = compact_price(condition.threshold, language)
         result = (
             label(language, "met", "đạt")
             if condition.met
@@ -78,8 +81,8 @@ def render_advisor_watch(watch: WatchDecision, language: ReportLanguage) -> list
         lines.append(
             label(
                 language,
-                f"- Verified 1h check: close {direction} {condition.threshold:f} USDT ({result}).",
-                f"- Mốc 1h đã kiểm chứng: đóng {direction} {condition.threshold:f} USDT ({result}).",
+                f"- Verified 1h check: close {direction} {threshold} USDT ({result}).",
+                f"- Mốc 1h đã kiểm chứng: đóng {direction} {threshold} USDT ({result}).",
             )
         )
     return lines

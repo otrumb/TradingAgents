@@ -134,7 +134,7 @@ def test_saved_advisor_integrates_localized_prose_without_promoting_it(
             else "Alternative Futures scenario / what changes the view"
         ) in main
         assert "999999" not in main and "onerror" not in main
-        assert "199 USDT" in main and "201 USDT" in main
+        assert all(f"{level}{',00' if vietnamese else '.00'} USDT" in main for level in (199, 201))
         assert ("Mốc tham chiếu 4h gần nhất" if vietnamese else "Nearby 4h reference") in main
         if held:
             assert "500.00 USD" in main and "20.00%" in main
